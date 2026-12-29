@@ -1,7 +1,7 @@
 """!
 ********************************************************************************
 @file   generate_executable.py
-@brief  Generate single-file Windows executable using PyInstaller.
+@brief  Generate single-file Windows executable using PyInstaller or Nuitka (BUILD_NUITKA).
         Handles git version generation, version info file creation,
         build warnings and included package validation.
 ********************************************************************************
@@ -62,6 +62,18 @@ EXCLUDE_MODULES = [
     "cairo",
     "freetype",
     "rlPyCairo",
+    # jsonschema "format" validators - unused (no format_checker) and mkdocstrings docs helper
+    "rfc3986_validator",
+    "rfc3339_validator",
+    "isoduration",
+    "fqdn",
+    "webcolors",
+    "uri_template",
+    "jsonpointer",
+    "rfc3987_syntax",
+    "lark",
+    "arrow",
+    "griffe",
     # CI/dev tools - not needed at runtime
     "astroid",
     "autopep8",
@@ -150,10 +162,10 @@ else:
 if BUILD_NUITKA:
     def get_flag_list(flag_name: str, values: list[str]) -> list[str]:
         """!
-        @brief Build repeated Nuitka CLI argument pairs.
+        @brief Build repeated Nuitka CLI arguments (e.g. --include-data-dir=foo --include-data-dir=bar).
         @param flag_name : Nuitka argument name (e.g. "include-package", "include-data-dir")
         @param values : values to pair with the argument name
-        @return flat list of alternating argument flags and values
+        @return list of arguments in the form "--flag=value"
         """
         flag_list = []
         for value in values:
@@ -178,12 +190,12 @@ else:
     ]
 
     """
-    for _config_name, (config_status, _exclude_file, exclude_packages) in CONFIG_DEFINES.items():
+    for _config_name, (config_status, _exclude_file, exclude_packages, _exclude_resources) in CONFIG_DEFINES.items():
         if not config_status and exclude_packages:
             EXCLUDE_MODULES.extend(exclude_packages)
     """
 
-    HIDDEN_IMPORT = [
+    HIDDEN_IMPORTS = [
         "tzdata",
         "openpyxl",
         "reportlab",
@@ -302,7 +314,7 @@ if __name__ == "__main__":
         command.extend(get_type_list("add-data", add_data))
         command.extend(["--icon", "..\\Resources\\app.ico"])
         command.extend(["--version-file", f"{WORKPATH}\\{VERSION_FILE_NAME}"])
-        command.extend(get_type_list("hidden-import", HIDDEN_IMPORT))
+        command.extend(get_type_list("hidden-import", HIDDEN_IMPORTS))
         command.extend(["--copy-metadata", APP_NAME])  # so importlib.metadata.version() works in the exe
         command.extend(get_type_list("exclude-module", EXCLUDE_MODULES))
         command.extend(["--name", APP_NAME])

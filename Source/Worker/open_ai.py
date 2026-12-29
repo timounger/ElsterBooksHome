@@ -1,31 +1,31 @@
 """!
 ********************************************************************************
 @file   open_ai.py
-@brief  Parse invoice data via OpenAI API with structured output prompts.
+@brief  Parse invoice and document data via OpenAI API with structured output prompts.
         https://platform.openai.com/docs/guides/structured-outputs
 ********************************************************************************
 """
 
 import logging
+from typing import Any
 import openai
-from openai import AuthenticationError
 
 from Source.Util.app_data import read_gpt_api_key, read_gpt_model, write_gpt_model, write_gpt_api_key
-from Source.Model.ai_data import InvoiceData, create_user_message, validate_answer
-from Source.Worker.base_ai import BaseAIWorker
+from Source.Model.ai_data import AIDataType, create_user_message, normalize_answer
+from Source.Worker.base_ai import BaseAIWorker, AI_ERROR_KEY_MISSING, AI_REQUEST_TIMEOUT, AI_CONNECT_TIMEOUT, AI_MAX_RETRIES
 
 log = logging.getLogger(__name__)
 
-DEFAULT_GPT_MODEL = "gpt-4o-mini"  # possible models ["gpt-4o-mini", "gpt-4o-2024-08-06"]
+DEFAULT_GPT_MODEL = "gpt-6-luna"  # possible models ["gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.1-terra"]
 
 
 class OpenAI(BaseAIWorker):
     """!
-    @brief Class for parsing invoice data with OpenAI.
+    @brief Class for parsing invoice and document data with OpenAI.
     """
 
     def __init__(self) -> None:
-        self.openai_client = None
+        self.openai_client: Any = None
         super().__init__(
             default_model=DEFAULT_GPT_MODEL,
             read_model=read_gpt_model,
@@ -34,53 +34,55 @@ class OpenAI(BaseAIWorker):
             write_api_key=write_gpt_api_key,
         )
 
+    def create_client(self, api_key: str) -> Any:
+        """!
+        @brief Create OpenAI client and verify the API key by listing the models.
+        @param api_key : API key to use.
+        @return verified OpenAI client.
+        """
+        openai_client = openai.OpenAI(api_key=api_key, timeout=openai.Timeout(AI_REQUEST_TIMEOUT, connect=AI_CONNECT_TIMEOUT), max_retries=AI_MAX_RETRIES)
+        openai_client.models.list()
+        return openai_client
+
     def initialize_client(self) -> None:
         """!
         @brief Initialize OpenAI client with the current API key.
         """
-        self.init_check = True
-        self.ready = False
+        self.is_ready = False
+        self.init_error = AI_ERROR_KEY_MISSING
         self.openai_client = None
         if self.api_key:
             try:
-                openai.api_key = self.api_key
-                openai.models.list()
-            except AuthenticationError:
-                log.warning("Invalid API key.")
+                self.openai_client = self.create_client(self.api_key)
             except Exception as e:
-                log.warning("An error occurred: %s", e)
+                self.set_init_error(e)
             else:
-                self.openai_client = openai  # type: ignore
-                self.ready = True
+                self.is_ready = True
+                self.init_error = ""
                 log.info("OpenAI-Client successfully initialized.")
 
-    def ask_ai(self, text: str) -> InvoiceData | None:
+    def ask_ai(self, text: str, data_type: type[AIDataType]) -> AIDataType:
         """!
-        @brief Send document text to OpenAI and parse structured invoice data from the response.
-        @param text : document text to parse for invoice data.
-        @return Parsed invoice data or None on failure.
+        @brief Send document text to OpenAI and parse the structured data from the response.
+        @param text : document text to parse.
+        @param data_type : data model to extract.
+        @return Parsed data.
         """
-        document_data = None
         if self.openai_client is None:
-            log.warning("OpenAI client not initialized")
-            return None
+            raise RuntimeError("OpenAI client not initialized")
 
         messages = [
             {
                 "role": "user",
-                "content": create_user_message(text),
+                "content": create_user_message(text, data_type),
             }]
 
-        try:
-            response = self.openai_client.responses.parse(
-                model=self.model,
-                input=messages,
-                text_format=InvoiceData,
-            )
-            document_data = response.output_parsed
-        except Exception as e:
-            log.warning("Error during ask OpenAI: %s", e)
-        else:
-            document_data = validate_answer(document_data)
-
-        return document_data
+        response = self.openai_client.responses.parse(
+            model=self.model,
+            input=messages,
+            text_format=data_type,
+        )
+        document_data: AIDataType | None = response.output_parsed
+        if document_data is None:
+            raise ValueError("Empty response from OpenAI")
+        return normalize_answer(document_data)

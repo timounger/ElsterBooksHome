@@ -16,9 +16,15 @@ Papierrechnungen sowie unstrukturierte elektronische Formate (z. B. einfache PDF
 Eine E-Rechnung ist erforderlich bei:
 
 - **Inländischen Unternehmen**, die **umsatzsteuerpflichtige Lieferungen oder Leistungen** an andere Unternehmen (B2B) erbringen  
-- **Unternehmen, die der Umsatzsteuerpflicht unterliegen**, auch wenn die Umsätze nach § 4 Nr. 8–29 UStG steuerfrei sind  
 - **Rechnungen mit einem Betrag über 250 € brutto**  
-- **Rechnungen an Bundesbehörden** – hier ist die E-Rechnung **immer verpflichtend**, auch bei Kleinbetragsrechnungen  
+- **Rechnungen an Bundesbehörden** – hier ist die E-Rechnung **verpflichtend**, ausgenommen sind z. B. Direktaufträge bis 1.000 € (§ 3 ERechV)  
+
+Ausgenommen sind:
+
+- **Kleinunternehmer** nach § 19 UStG: Sie müssen keine E-Rechnungen ausstellen, aber empfangen können (§ 34a UStDV)  
+- **Steuerfreie Umsätze** nach § 4 Nr. 8–29 UStG  
+- **Kleinbetragsrechnungen** bis 250 € brutto und **Fahrausweise**  
+- **Rechnungen an Privatpersonen** (B2C)  
 
 ---
 
@@ -57,13 +63,13 @@ Bei Verstößen drohen unter anderem:
 - Lieferanten dürfen **E-Rechnungen ohne Zustimmung des Empfängers** ausstellen  
 - Unternehmen müssen daher **eingehende E-Rechnungen empfangen, verarbeiten und GoBD-konform archivieren** können  
 
-### Ab 1. Januar 2026
+### Ab 1. Januar 2027
 
-- Verpflichtende Ausstellung von E-Rechnungen für Unternehmen mit einem **Vorjahresumsatz ab 800.000 €**
+- Verpflichtende Ausstellung von E-Rechnungen für Unternehmen mit einem **Vorjahresumsatz über 800.000 €**
 
 ### Ab 1. Januar 2028
 
-- **Pflicht zur Ausstellung von E-Rechnungen für alle inländischen Unternehmen**
+- **Pflicht zur Ausstellung von E-Rechnungen für alle inländischen Unternehmen**, ausgenommen Kleinunternehmer
 
 ---
 

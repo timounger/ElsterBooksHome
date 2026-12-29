@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "json_type": "company_schema",
-  "json_version": "02.00.00",
+  "json_version": "03.00.00",
   "type": "object",
   "properties": {
     "json_type": {
@@ -167,11 +167,11 @@
           "type": "boolean",
           "description": "Standardwert Monatlichen Umsatzsteuermeldung"
         },
-        "payed": {
+        "paid": {
           "type": "boolean",
           "description": "Standardwert bezahlt"
         },
-        "bar_payed": {
+        "bar_paid": {
           "type": "boolean",
           "description": "Standardwert Bar bezahlt"
         },
@@ -212,8 +212,8 @@
         },
         "required": [
           "quarterly_sales_tax",
-          "payed",
-          "bar_payed",
+          "paid",
+          "bar_paid",
           "income_group",
           "expenditure_group",
           "groups",

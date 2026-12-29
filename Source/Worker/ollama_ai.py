@@ -1,7 +1,7 @@
 """!
 ********************************************************************************
 @file   ollama_ai.py
-@brief  Parse invoice data via local Ollama models with structured output prompts.
+@brief  Parse invoice and document data via local Ollama models with structured output prompts.
         https://ollama.com/blog/structured-outputs
 ********************************************************************************
 """
@@ -12,8 +12,8 @@ import enum
 from ollama import chat
 
 from Source.Util.app_data import run_subprocess, read_ollama_model, write_ollama_model
-from Source.Model.ai_data import InvoiceData, create_user_message, validate_answer
-from Source.Worker.base_ai import BaseAIWorker
+from Source.Model.ai_data import AIDataType, create_user_message, normalize_answer
+from Source.Worker.base_ai import BaseAIWorker, AI_ERROR_MODEL_MISSING, AI_ERROR_UNAVAILABLE
 
 log = logging.getLogger(__name__)
 
@@ -35,7 +35,7 @@ class EOllamaModel(str, enum.Enum):
     MISTRAL_SMALL3_1_24B = "mistral-small3.1:24b"  # 15GB
     MISTRAL_SMALL3_2_24B = "mistral-small3.2:24b"  # 15GB
     # Microsoft
-    PHI3_3_3B = "phi3:3.8b"  # 2.2GB
+    PHI3_3_8B = "phi3:3.8b"  # 2.2GB
     PHI3_14B = "phi3:14b"  # 7.9GB
     PHI4_14B = "phi4:14b"  # 9.1GB
     # Deepseek
@@ -52,36 +52,45 @@ DEFAULT_OLLAMA_MODEL = EOllamaModel.LLAMA3_1_8B.value
 
 class OllamaAI(BaseAIWorker):
     """!
-    @brief Class for parsing invoice data with Ollama AI.
+    @brief Class for parsing invoice and document data with Ollama AI.
     """
 
     def __init__(self) -> None:
-        self.ollama_installed = False
-        self.models: list[str] = []
         super().__init__(
             default_model=DEFAULT_OLLAMA_MODEL,
             read_model=read_ollama_model,
             write_model=write_ollama_model,
         )
 
+    def get_access_error(self, api_key: str, model: str) -> str:
+        """!
+        @brief Check if Ollama is running and the model is installed.
+        @param api_key : not used, Ollama requires no API key.
+        @param model : model name to check, empty for the default model.
+        @return user message why Ollama can not be used, empty if everything is fine.
+        """
+        models = self.list_available_models() if self.is_ollama_installed() else None
+        if models is None:
+            error_text = AI_ERROR_UNAVAILABLE
+        elif (model or DEFAULT_OLLAMA_MODEL) in models:
+            error_text = ""
+        else:
+            error_text = AI_ERROR_MODEL_MISSING
+        return error_text
+
     def initialize_client(self) -> None:
         """!
-        @brief Check Ollama installation, list models, and set readiness status.
+        @brief Check Ollama installation and model, and set readiness status.
         """
-        self.init_check = True
-        self.ready = False
-        self.ollama_installed = self.check_ollama_installed()
-        if self.ollama_installed:
-            self.models = self.list_available_models()
-        if self.model in self.models:
-            self.ready = True
+        self.init_error = self.get_access_error(self.api_key, self.model)
+        self.is_ready = not self.init_error
 
-    def check_ollama_installed(self) -> bool:
+    def is_ollama_installed(self) -> bool:
         """!
         @brief Check if Ollama is installed.
         @return True if Ollama is installed, False otherwise.
         """
-        ollama_installed = False
+        is_installed = False
         try:
             run_subprocess(["ollama", "--version"])
         except FileNotFoundError:
@@ -89,20 +98,21 @@ class OllamaAI(BaseAIWorker):
         except subprocess.CalledProcessError as e:
             log.debug("Ollama process error: %s", e)
         else:
-            ollama_installed = True
-        log.debug("Ollama installed status: %s", ollama_installed)
-        return ollama_installed
+            is_installed = True
+        log.debug("Ollama installed status: %s", is_installed)
+        return is_installed
 
-    def list_available_models(self) -> list[str]:
+    def list_available_models(self) -> list[str] | None:
         """!
         @brief Query locally installed Ollama models via CLI.
-        @return List of available model names.
+        @return List of available model names, None if Ollama does not answer.
         """
-        models = []
+        models: list[str] | None = None
         try:
             result = run_subprocess(["ollama", "list"])
             lines = result.stdout.strip().split("\n")
             model_lines = lines[1:]
+            models = []
             for line in model_lines:
                 parts = line.split()
                 if parts:
@@ -112,27 +122,21 @@ class OllamaAI(BaseAIWorker):
         log.debug("Installed models: %s", models)
         return models
 
-    def ask_ai(self, text: str) -> InvoiceData | None:
+    def ask_ai(self, text: str, data_type: type[AIDataType]) -> AIDataType:
         """!
-        @brief Send document text to Ollama and parse structured invoice data from the response.
-        @param text : document text to parse for invoice data.
-        @return Parsed invoice data or None on failure.
+        @brief Send document text to Ollama and parse the structured data from the response.
+        @param text : document text to parse.
+        @param data_type : data model to extract.
+        @return Parsed data.
         """
-        document_data = None
         messages = [
             {
                 "role": "user",
-                "content": create_user_message(text),
+                "content": create_user_message(text, data_type),
             }]
 
-        try:
-            response = chat(messages=messages, model=self.model, format=InvoiceData.model_json_schema())
-            if response.message.content is None:  # pylint: disable=no-member
-                raise ValueError("Empty response from Ollama")
-            document_data = InvoiceData.model_validate_json(response.message.content)  # pylint: disable=no-member
-        except Exception as e:
-            log.warning("Error during ask Ollama: %s", e)
-        else:
-            document_data = validate_answer(document_data)
-
-        return document_data
+        response = chat(messages=messages, model=self.model, format=data_type.model_json_schema())
+        if response.message.content is None:  # pylint: disable=no-member
+            raise ValueError("Empty response from Ollama")
+        document_data = data_type.model_validate_json(response.message.content)  # pylint: disable=no-member
+        return normalize_answer(document_data)

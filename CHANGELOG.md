@@ -9,7 +9,32 @@
 | 🚀 Verbesserungen | Optimierungen, Performance, Reworks      |
 | 📚 Dokumentation  | Änderungen an Dokumentation & Texten     |
 
-## [v0.6.1](https://github.com/timounger/ElsterBooksHome/releases/tag/v0.6.1) latest
+## [v0.7.0](https://github.com/timounger/ElsterBooksHome/releases/tag/v0.7.0) Release 29.12.2026
+
+- ✨ Rechnung erstellen: Rechnung direkt als Einnahme erfassen, neue Kunden anlegen und Warnungen bei fehlenden Pflichtangaben
+- ✨ Belege und Dokumente: PDF-Vorschau mit Suche und Zoom, markierter Text lässt sich in die Felder übernehmen
+- ✨ Belege: XRechnungen im UBL-Format, Warnung bei doppelten Belegen, Vorschläge für Handelspartner und Kategorie
+- ✨ Dokumente: KI-Erkennung von Datum und Beschreibung, Kommentarfeld
+- ✨ Übersicht: Zeitraum wählbar, offene und überfällige Beträge, Vergleich zum Vorjahr, Klick auf Diagramm und Warnungen öffnet die Belege
+- ✨ Export: Daten über ein privates Git-Repository sichern und auf mehreren Rechnern nutzen
+- ✨ Export: Tools-Download mit Fortschrittsanzeige und Abbrechen
+- ✨ Artikel: Preis auch brutto eingeben
+- ✨ KI: Groq als weiterer Anbieter
+- ✨ Alle Eingabefenster: Speichern mit Strg + S, Rückfrage bei nicht gespeicherten Änderungen, Fenstergröße bleibt erhalten
+- 🔧 Umsatzsteuer: Vorsteuer zählt immer nach Rechnungsdatum, Einnahmen mit zwei Steuersätzen werden aufgeteilt
+- 🔧 EÜR und GuV: GuV rechnet nur mit Nettobeträgen, Kleinunternehmer ohne Vorsteuerabzug, Zeilennummern passend zum aktuellen Elster-Formular
+- 🔧 DATEV-Export: Vertauschte Dateinamen korrigiert, bei GuV sind auch unbezahlte Belege enthalten
+- 🔧 Rechnung erstellen: Rundung der Umsatzsteuer, fortlaufende Rechnungsnummer, QR-Code und Gültigkeit der E-Rechnung verbessert
+- 🔧 Bankverbindung: Abruf bei mehr Banken und TAN-Verfahren möglich
+- 🔧 Verständliche Fehlermeldungen direkt im Dialog, beschädigte Dateien verhindern den Start nicht mehr
+- 🔧 Einheitliche Bezeichnungen in der ganzen Oberfläche
+- 🚀 Bankverbindung: Zahlungen werden den Ausgaben zuverlässiger zugeordnet, Zeitraum wählbar
+- 🚀 Schnellerer Start, schnelleres Laden und Speichern
+- 🚀 Update: Prüfung mit Prüfsumme und automatischer Neustart
+- 🚀 ZUGFeRD-Schema auf Factur-X 1.09.2, KI-Modelle, Bankenliste und Python 3.14 aktualisiert
+- 📚 Hilfe und Homepage überarbeitet
+
+## [v0.6.1](https://github.com/timounger/ElsterBooksHome/releases/tag/v0.6.1) Release 11.06.2026
 
 - 🔧 Umsatzsteuererklärung/Voranmeldung auf ganze Euro runden
 - 🔧 PDF wird nach öffnen dem Schließen wieder freigegeben
@@ -18,7 +43,7 @@
 - 🚀 ZUGFeRD Schema Update auf Version 2.5
 - 🚀 Fokus auf Widgets beim scrollen entfernt (kein anhalten mehr auf dem Element)
 
-## [v0.6.0](https://github.com/timounger/ElsterBooksHome/releases/tag/v0.6.0) latest
+## [v0.6.0](https://github.com/timounger/ElsterBooksHome/releases/tag/v0.6.0) Release 29.03.2026
 
 - ✨ Artikel Vorlagen erstellbar
 - ✨ Getränkehändler-Modus für Leergut
@@ -84,7 +109,7 @@
 - ✨ Update-Benachrichtigung hinzugefügt
 - 🔧 Umsatzsteuer-ID-Format für alle bekannten Länder geprüft
 - 🔧 Widget-Style zurückgesetzt (PyQt-Änderungen korrigiert)
-- 🔧 Eingebettete X-Rechnungen in ZUGFeRD werden erkannt
+- 🔧 Eingebettete XRechnungen in ZUGFeRD werden erkannt
 - 🔧 Fälliger Zahlungsbetrag als optionaler Parameter behandelt
 - 🔧 Gesamtbrutto statt Fälligkeitsbetrag bei E-Rechnungen importiert
 - 🔧 Elektronische Adresse (BT-34, BT-49) schreiben.

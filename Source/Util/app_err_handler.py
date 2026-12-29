@@ -23,10 +23,10 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-B_CLOSE_WITH_REPAIR_DIALOG = False
+CLOSE_WITH_REPAIR_DIALOG = False
 
 
-class UncaughtHook(QObject):
+class UncaughtExceptionHook(QObject):
     """!
     @brief Global exception handler. Overrides system exception hook to catch all unexpected errors.
     """
@@ -47,24 +47,24 @@ class UncaughtHook(QObject):
 
     def show_exception_box(self, log_msg: str) -> None:
         """!
-        @brief Displays the error message box.
+        @brief Display the error message box.
         @param log_msg : the error message to be displayed in details section
         """
         # check if QApplication instance is available
         if QApplication.instance() is not None:
             dialog = QMessageBox(self.main_window_controller)
-            dialog.setWindowTitle("Error")
-            dialog.setText("Ein unerwarteter Fehler ist aufgetreten\t\t\t\t")
+            dialog.setWindowTitle("Fehler")
+            dialog.setText("Ein unerwarteter Fehler ist aufgetreten.\t\t\t\t")
             dialog.addButton(QMessageBox.StandardButton.Close)
             close_btn = dialog.button(QMessageBox.StandardButton.Close)
             if close_btn is not None:
                 close_btn.setText("Schließen")
-            if B_CLOSE_WITH_REPAIR_DIALOG:
+            if CLOSE_WITH_REPAIR_DIALOG:
                 dialog.addButton("Reparieren", QMessageBox.ButtonRole.ResetRole)
             dialog.setDetailedText(log_msg)
             choice = dialog.exec()
 
-            if B_CLOSE_WITH_REPAIR_DIALOG:
+            if CLOSE_WITH_REPAIR_DIALOG:
                 choice = choice not in [QMessageBox.StandardButton.Close]
                 if choice:
                     clear_settings()
@@ -95,7 +95,7 @@ class UncaughtHook(QObject):
 
     def set_main_window_controller(self, main_window_controller: "MainWindow") -> None:
         """!
-        @brief Sets the main window controller as parent for the error dialog.
+        @brief Set the main window controller as parent for the error dialog.
         @param main_window_controller : MainWindow instance used as parent for error dialogs
         """
         self.main_window_controller = main_window_controller

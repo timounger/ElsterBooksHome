@@ -7,18 +7,23 @@
 
 import copy
 import logging
+from functools import partial
 from typing import Any, TYPE_CHECKING
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QLineEdit, \
-    QDoubleSpinBox, QPlainTextEdit, QComboBox, QGroupBox, QGridLayout, QMessageBox, \
+    QDoubleSpinBox, QPlainTextEdit, QComboBox, QGroupBox, QGridLayout, \
     QTabWidget, QWidget
 
 from Source.Util.app_data import read_beverage_mode
-from Source.Model.article import EArticleFields, ARTICLE_TEMPLATE, read_articles, add_article, remove_article
+from Source.Model.article import EArticleFields, ARTICLE_TEMPLATE, read_articles, add_article, delete_article
 from Source.Model.company import ECompanyFields, COMPANY_BOOKING_FIELD
+from Source.Model.data_handler import convert_to_de_amount, convert_to_de_unit_price, convert_to_rate, get_delete_status, get_price_decimals, \
+    is_json_data_changed, round_amount, MAX_PRICE_DECIMALS, NO_TAX_RATE
 from Source.Model.ZUGFeRD.drafthorse_data import UNIT, VAT_CODE
-from Source.Model.ZUGFeRD.drafthorse_import import set_combo_box_items
+from Source.Model.ZUGFeRD.drafthorse_invoice import SMALL_BUSINESS_VAT_CODE
+from Source.Model.ZUGFeRD.drafthorse_import import set_combo_box_items, set_combo_box_value
+from Source.Controller.input_dialog import InputDialog, WindowSizeDialog
 from Source.Controller.table_filter import TableFilter, CellData
 
 if TYPE_CHECKING:
@@ -26,59 +31,66 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+SELECT_WINDOW_SETTINGS_NAME = "article_select_"  # name to store size and position of the article list
+EDIT_WINDOW_SETTINGS_NAME = "article_edit_"  # name to store size and position of the edit dialog
 
-ARTICLE_ROW_DESCRIPTION = ["Artikel-Nr.", "Name", "Netto-Preis", "Einheit", "USt.-%", "Gebinde", "Pfand", "ID"]
+
+ARTICLE_COLUMN_NAMES = ["Artikel-Nr.", "Name", "Einzelpreis (Netto)", "Einheit", "USt.-%", "Gebinde", "Pfand", "ID"]
 ARTICLE_NAME_IDX = 1
 
 
-class ArticleSelectDialog(QDialog):
+class ArticleSelectDialog(WindowSizeDialog):
     """!
-    @brief Dialog for selecting an article template to fill into an invoice item.
+    @brief Dialog for managing article templates and for selecting one to fill into an invoice item.
     """
 
-    def __init__(self, ui: "MainWindow", select_mode: bool = False) -> None:
+    def __init__(self, ui: "MainWindow", is_select_mode: bool = False) -> None:
         """!
         @brief Initialize article selection dialog.
         @param ui : main window reference.
-        @param select_mode : True for article selection (invoice), False for management only (settings).
+        @param is_select_mode : True for article selection (invoice), False for management only (settings).
         """
         super().__init__(parent=ui)
         self.ui = ui
-        self.select_mode = select_mode
+        self.is_select_mode = is_select_mode
         self.selected_article: dict[EArticleFields, Any] | None = None
         self.articles: list[dict[EArticleFields, Any]] = []
         self._setup_ui()
         self._load_articles()
+        self.restore_window_size(SELECT_WINDOW_SETTINGS_NAME)
+        self.finished.connect(self.store_window_size)
 
     def _setup_ui(self) -> None:
         """!
         @brief Build the dialog layout using TableFilter for consistent look and search.
         """
-        self.setWindowTitle("Artikel auswählen" if self.select_mode else "Artikel verwalten")
+        self.setWindowTitle("Artikel auswählen" if self.is_select_mode else "Artikel verwalten")
         self.setMinimumSize(700, 400)
         layout = QVBoxLayout(self)
 
         # create a container tab widget for TableFilter
         self._tab_widget = QTabWidget()
         self._tab_widget.addTab(QWidget(), "")
-        self._tab_widget.tabBar().hide()
+        tab_bar = self._tab_widget.tabBar()
+        if tab_bar is not None:
+            tab_bar.hide()
 
-        double_click_fn = self._on_double_click_select if self.select_mode else self._on_double_click_edit
+        double_click_func = self._on_double_click_select if self.is_select_mode else self._on_double_click_edit
         self.table_filter = TableFilter(
             self.ui, self._tab_widget, 0,
-            title="Artikel auswählen" if self.select_mode else "Artikel verwalten",
+            title="Artikel auswählen" if self.is_select_mode else "Artikel verwalten",
             btn_1_name="Neu",
             btn_1_cb=self._new_article,
             btn_2_name="Bearbeiten",
             btn_2_cb=self._edit_article,
             btn_3_name="Löschen",
             btn_3_cb=self._delete_article,
-            table_double_click_fnc=double_click_fn,
-            table_header=ARTICLE_ROW_DESCRIPTION,
+            table_double_click_func=double_click_func,
+            table_header=ARTICLE_COLUMN_NAMES,
             sort_idx=ARTICLE_NAME_IDX,
-            inverse_sort=True,
-            row_fill_idx=ARTICLE_NAME_IDX,
-            delete_fnc=self._delete_by_uid,
+            is_ascending=True,
+            fill_column_idx=ARTICLE_NAME_IDX,
+            delete_func=self._delete_by_uid,
             update_table_func=self._load_articles,
         )
         self.table_filter.btn_open_folder.hide()
@@ -86,7 +98,7 @@ class ArticleSelectDialog(QDialog):
         layout.addWidget(self._tab_widget)
 
         # bottom buttons
-        if self.select_mode:
+        if self.is_select_mode:
             btn_layout = QHBoxLayout()
             btn_layout.addStretch()
             self.btn_select = QPushButton("Übernehmen")
@@ -107,13 +119,13 @@ class ArticleSelectDialog(QDialog):
         for article in self.articles:
             deposit = article[EArticleFields.DEPOSIT]
             row = [
-                CellData(text=str(article[EArticleFields.ARTICLE_ID])),
+                CellData(text=str(article[EArticleFields.ARTICLE_NUMBER])),
                 CellData(text=str(article[EArticleFields.NAME])),
-                CellData(text=f"{article[EArticleFields.NET_UNIT_PRICE]:.2f}", right_align=True, sort_value=article[EArticleFields.NET_UNIT_PRICE]),
+                CellData(text=f"{convert_to_de_unit_price(article[EArticleFields.NET_UNIT_PRICE])} €", right_align=True, sort_value=article[EArticleFields.NET_UNIT_PRICE]),
                 CellData(text=str(UNIT.get(article[EArticleFields.QUANTITY_UNIT], article[EArticleFields.QUANTITY_UNIT]))),
-                CellData(text=f"{article[EArticleFields.VAT_RATE]:.0f}%", right_align=True),
+                CellData(text=convert_to_rate(article[EArticleFields.VAT_RATE]), right_align=True, sort_value=article[EArticleFields.VAT_RATE]),
                 CellData(text=str(article[EArticleFields.CONTAINER_TYPE])),
-                CellData(text=f"{deposit:.2f}" if deposit else "", right_align=True),
+                CellData(text=f"{convert_to_de_amount(deposit)} €" if deposit else "", right_align=True, sort_value=deposit),
                 CellData(text=str(article[EArticleFields.ID])),
             ]
             rows.append(row)
@@ -134,8 +146,9 @@ class ArticleSelectDialog(QDialog):
             return None
         model = self.table_filter.table.model()
         assert model is not None
-        uid_index = model.index(index.row(), len(ARTICLE_ROW_DESCRIPTION) - 1)
-        return model.data(uid_index, Qt.ItemDataRole.DisplayRole)
+        uid_index = model.index(index.row(), len(ARTICLE_COLUMN_NAMES) - 1)
+        uid = model.data(uid_index, Qt.ItemDataRole.DisplayRole)
+        return None if uid is None else str(uid)
 
     def _get_selected_article(self) -> dict[EArticleFields, Any] | None:
         """!
@@ -177,8 +190,7 @@ class ArticleSelectDialog(QDialog):
         """!
         @brief Open article edit dialog for creating a new article.
         """
-        dialog = ArticleEditDialog(self.ui, parent=self)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
+        if ArticleEditDialog(self.ui, parent=self).edit():
             self._load_articles()
 
     def _edit_article(self) -> None:
@@ -187,8 +199,7 @@ class ArticleSelectDialog(QDialog):
         """
         article = self._get_selected_article()
         if article is not None:
-            dialog = ArticleEditDialog(self.ui, article=article, parent=self)
-            if dialog.exec() == QDialog.DialogCode.Accepted:
+            if ArticleEditDialog(self.ui, article=article, parent=self).edit():
                 self._load_articles()
 
     def _delete_article(self) -> None:
@@ -197,19 +208,36 @@ class ArticleSelectDialog(QDialog):
         """
         article = self._get_selected_article()
         if article is not None:
-            remove_article(self.ui.model.data_path, article[EArticleFields.ID])
+            is_deleted = delete_article(self.ui.model.data_path, article[EArticleFields.ID])
+            self.ui.set_status(get_delete_status("Artikel", is_deleted), highlight=not is_deleted)
             self._load_articles()
 
-    def _delete_by_uid(self, _path: str, uid: str) -> None:
+    def _delete_by_uid(self, _path: str, uid: str) -> bool:
         """!
         @brief Delete article by UID (for context menu).
         @param _path : unused, provided by TableFilter interface.
         @param uid : article ID to delete.
+        @return True if the file was deleted, False if it is still in use.
         """
-        remove_article(self.ui.model.data_path, uid)
+        return delete_article(self.ui.model.data_path, uid)
 
 
-class ArticleEditDialog(QDialog):
+class UnitPriceSpinBox(QDoubleSpinBox):
+    """!
+    @brief Input field for a unit price. More than two decimals are only shown if they are required.
+    """
+
+    def textFromValue(self, value: float) -> str:  # pylint: disable=invalid-name
+        """!
+        @brief Get the text of a price.
+        @param value : price.
+        @return price without unnecessary zeros.
+        """
+        locale = self.locale()
+        return locale.toString(value, "f", get_price_decimals(value)).replace(locale.groupSeparator(), "")
+
+
+class ArticleEditDialog(InputDialog):
     """!
     @brief Dialog for creating or editing an article template.
     """
@@ -226,9 +254,22 @@ class ArticleEditDialog(QDialog):
         self.ui = ui
         self.article = article
         self.uid = article[EArticleFields.ID] if article else None
+        self.is_gross_price = False  # True=gross price entered; False=net price entered
+        self.is_price_update_locked = False
         self._setup_ui()
         if article is not None:
             self._load_data(article)
+        self.restore_window_size(EDIT_WINDOW_SETTINGS_NAME)
+
+    def edit(self) -> bool:
+        """!
+        @brief Show the dialog until the article has been saved or the dialog has been closed.
+        @return True if the article has been saved.
+        """
+        self.show_input_dialog(active_field=self.le_name if (self.article is None) else None)
+        is_saved = self.exec() == QDialog.DialogCode.Accepted
+        self.store_window_size()
+        return is_saved
 
     def _setup_ui(self) -> None:
         """!
@@ -236,7 +277,7 @@ class ArticleEditDialog(QDialog):
         """
         self.setWindowTitle("Artikel bearbeiten" if self.article else "Neuer Artikel")
         self.setMinimumWidth(450)
-        layout = QVBoxLayout(self)
+        layout = QGridLayout(self)
 
         group = QGroupBox("Artikeldaten")
         grid = QGridLayout(group)
@@ -261,23 +302,22 @@ class ArticleEditDialog(QDialog):
         grid.addWidget(self.pte_description, row, 1)
         row += 1
 
-        # Netto-Einzelpreis (BT-146)
-        grid.addWidget(QLabel("Netto-Einzelpreis:"), row, 0)
-        self.dsb_net_price = QDoubleSpinBox()
+        # Einzelpreis (Netto) (BT-146)
+        grid.addWidget(QLabel("Einzelpreis (Netto):"), row, 0)
+        self.dsb_net_price = UnitPriceSpinBox()
         self.dsb_net_price.setMaximum(999999.99)
-        self.dsb_net_price.setDecimals(2)
+        self.dsb_net_price.setDecimals(MAX_PRICE_DECIMALS)
         self.dsb_net_price.setSuffix(" €")
         grid.addWidget(self.dsb_net_price, row, 1)
         row += 1
 
-        # Brutto-Einzelpreis (berechnet)
-        grid.addWidget(QLabel("Brutto-Einzelpreis:"), row, 0)
+        # Einzelpreis (Brutto)
+        grid.addWidget(QLabel("Einzelpreis (Brutto):"), row, 0)
         self.dsb_gross_price = QDoubleSpinBox()
         self.dsb_gross_price.setMaximum(999999.99)
         self.dsb_gross_price.setDecimals(2)
         self.dsb_gross_price.setSuffix(" €")
-        self.dsb_gross_price.setReadOnly(True)
-        self.dsb_gross_price.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
+        self.dsb_gross_price.setToolTip("Wird hier ein Preis eingetragen, rechnet die Rechnung genau mit diesem Bruttopreis.")
         grid.addWidget(self.dsb_gross_price, row, 1)
         row += 1
 
@@ -294,7 +334,9 @@ class ArticleEditDialog(QDialog):
         self.dsb_vat_rate.setMaximum(100.0)
         self.dsb_vat_rate.setDecimals(2)
         self.dsb_vat_rate.setSuffix(" %")
-        default_tax_rate = self.ui.tab_settings.company_data[COMPANY_BOOKING_FIELD][ECompanyFields.TAX_RATES][0]
+        company_booking = self.ui.tab_settings.company_data[COMPANY_BOOKING_FIELD]
+        is_small_business = bool(company_booking[ECompanyFields.SMALL_BUSINESS_REGULATION])
+        default_tax_rate = NO_TAX_RATE if is_small_business else company_booking[ECompanyFields.TAX_RATES][0]
         self.dsb_vat_rate.setValue(default_tax_rate)
         grid.addWidget(self.dsb_vat_rate, row, 1)
         row += 1
@@ -302,7 +344,7 @@ class ArticleEditDialog(QDialog):
         # Steuerkategorie (BT-151)
         grid.addWidget(QLabel("Steuerkategorie:"), row, 0)
         self.combo_vat_code = QComboBox()
-        set_combo_box_items(self.combo_vat_code, "S", VAT_CODE)
+        set_combo_box_items(self.combo_vat_code, SMALL_BUSINESS_VAT_CODE if is_small_business else "S", VAT_CODE)
         grid.addWidget(self.combo_vat_code, row, 1)
         row += 1
 
@@ -314,7 +356,7 @@ class ArticleEditDialog(QDialog):
         self.combo_container_type = QComboBox()
         self.combo_container_type.setEditable(True)
         self.combo_container_type.addItem("")
-        # add suggestions from existing articles with deposit values
+        # add container types of existing articles as suggestions with their deposit value
         self._container_deposits: dict[str, float] = {}
         for a in read_articles(self.ui.model.data_path):
             ct = str(a[EArticleFields.CONTAINER_TYPE])
@@ -322,6 +364,8 @@ class ArticleEditDialog(QDialog):
             if ct and ct not in self._container_deposits:
                 self._container_deposits[ct] = deposit
                 self.combo_container_type.addItem(ct)
+            elif ct and not self._container_deposits[ct]:  # prefer an article with deposit
+                self._container_deposits[ct] = deposit
         self.combo_container_type.currentTextChanged.connect(self._on_container_type_changed)
         grid.addWidget(self.combo_container_type, row, 1)
         row += 1
@@ -340,31 +384,39 @@ class ArticleEditDialog(QDialog):
             self.lbl_deposit.setVisible(False)
             self.dsb_deposit.setVisible(False)
 
-        # connect signals for auto gross calculation
-        self.dsb_net_price.valueChanged.connect(self._update_gross_price)
-        self.dsb_vat_rate.valueChanged.connect(self._update_gross_price)
+        # connect signals for auto price calculation
+        self.dsb_net_price.valueChanged.connect(lambda: self._price_changed(False))
+        self.dsb_gross_price.valueChanged.connect(lambda: self._price_changed(True))
+        self.dsb_vat_rate.valueChanged.connect(lambda: self._price_changed(None))
 
-        layout.addWidget(group)
+        layout.addWidget(group, 0, 0)
 
         # buttons
         btn_layout = QHBoxLayout()
         btn_layout.addStretch()
         self.btn_save = QPushButton("Speichern")
-        self.btn_save.clicked.connect(self._save)
+        self.btn_save.clicked.connect(self.save_clicked)
         btn_layout.addWidget(self.btn_save)
         self.btn_cancel = QPushButton("Abbrechen")
-        self.btn_cancel.clicked.connect(self.reject)
+        self.btn_cancel.clicked.connect(self.close)
         btn_layout.addWidget(self.btn_cancel)
-        layout.addLayout(btn_layout)
+        layout.addLayout(btn_layout, 1, 0)
 
-    def _update_gross_price(self) -> None:
+    def _price_changed(self, is_gross_price: bool | None) -> None:
         """!
-        @brief Recalculate gross price from net price and VAT rate.
+        @brief Calculate the gross price from the net price or the other way round. The entered price is kept if the VAT rate changes.
+        @param is_gross_price : True=gross price entered, False=net price entered, None=VAT rate changed.
         """
-        net = self.dsb_net_price.value()
-        vat_rate = self.dsb_vat_rate.value()
-        gross = round(net * (1 + vat_rate / 100), 2)
-        self.dsb_gross_price.setValue(gross)
+        if not self.is_price_update_locked:
+            self.is_price_update_locked = True
+            if is_gross_price is not None:
+                self.is_gross_price = is_gross_price
+            factor = 1 + (self.dsb_vat_rate.value() / 100)
+            if self.is_gross_price:
+                self.dsb_net_price.setValue(round_amount(self.dsb_gross_price.value() / factor))
+            else:
+                self.dsb_gross_price.setValue(round_amount(self.dsb_net_price.value() * factor))
+            self.is_price_update_locked = False
 
     def _on_container_type_changed(self, text: str) -> None:
         """!
@@ -380,39 +432,47 @@ class ArticleEditDialog(QDialog):
         @param article : article data dictionary.
         """
         self.le_name.setText(str(article[EArticleFields.NAME]))
-        self.le_article_id.setText(str(article[EArticleFields.ARTICLE_ID]))
+        self.le_article_id.setText(str(article[EArticleFields.ARTICLE_NUMBER]))
         self.pte_description.setPlainText(str(article[EArticleFields.DESCRIPTION]))
-        vat_rate = float(article[EArticleFields.VAT_RATE])
-        if vat_rate > 0:
-            self.dsb_vat_rate.setValue(vat_rate)
-        self.dsb_net_price.setValue(float(article[EArticleFields.NET_UNIT_PRICE]))
-        set_combo_box_items(self.combo_unit, str(article[EArticleFields.QUANTITY_UNIT]), UNIT)
-        set_combo_box_items(self.combo_vat_code, str(article[EArticleFields.VAT_CODE]), VAT_CODE)
+        self.dsb_vat_rate.setValue(float(article[EArticleFields.VAT_RATE]))
+        gross_price = float(article[EArticleFields.GROSS_UNIT_PRICE])
+        if gross_price > 0:
+            self.dsb_gross_price.setValue(gross_price)
+        else:
+            self.dsb_net_price.setValue(float(article[EArticleFields.NET_UNIT_PRICE]))
+        set_combo_box_value(self.combo_unit, str(article[EArticleFields.QUANTITY_UNIT]), UNIT)
+        set_combo_box_value(self.combo_vat_code, str(article[EArticleFields.VAT_CODE]), VAT_CODE)
         container_type = str(article[EArticleFields.CONTAINER_TYPE])
         self.combo_container_type.setCurrentText(container_type)
         self.dsb_deposit.setValue(float(article[EArticleFields.DEPOSIT]))
 
-    def _save(self) -> None:
+    def save_clicked(self) -> None:
         """!
-        @brief Validate and save the article data.
+        @brief Validate and save the article data, skipping the write when nothing changed.
         """
+        self.clear_error()
+        self.le_name.setStyleSheet("border: 1px solid palette(dark);")
         name = self.le_name.text().strip()
         if not name:
-            QMessageBox.warning(self, "Pflichtfeld", "Bitte einen Artikelnamen eingeben.")
+            self.le_name.setStyleSheet("border: 2px solid red;")
+            self.show_error("Kein Artikelname vorhanden.")
             self.le_name.setFocus()
-            return
+        else:
+            data: dict[EArticleFields, Any] = copy.deepcopy(ARTICLE_TEMPLATE)
+            data[EArticleFields.NAME] = name
+            data[EArticleFields.ARTICLE_NUMBER] = self.le_article_id.text().strip()
+            data[EArticleFields.DESCRIPTION] = self.pte_description.toPlainText().strip()
+            data[EArticleFields.NET_UNIT_PRICE] = self.dsb_net_price.value()
+            data[EArticleFields.GROSS_UNIT_PRICE] = self.dsb_gross_price.value() if self.is_gross_price else 0.0
+            data[EArticleFields.QUANTITY_UNIT] = self.combo_unit.currentData()
+            data[EArticleFields.VAT_RATE] = self.dsb_vat_rate.value()
+            data[EArticleFields.VAT_CODE] = self.combo_vat_code.currentData()
+            data[EArticleFields.CONTAINER_TYPE] = self.combo_container_type.currentText()
+            data[EArticleFields.DEPOSIT] = self.dsb_deposit.value()
 
-        data: dict[EArticleFields, Any] = copy.deepcopy(ARTICLE_TEMPLATE)
-        data[EArticleFields.NAME] = name
-        data[EArticleFields.ARTICLE_ID] = self.le_article_id.text().strip()
-        data[EArticleFields.DESCRIPTION] = self.pte_description.toPlainText().strip()
-        data[EArticleFields.NET_UNIT_PRICE] = self.dsb_net_price.value()
-        data[EArticleFields.QUANTITY_UNIT] = self.combo_unit.currentData()
-        data[EArticleFields.VAT_RATE] = self.dsb_vat_rate.value()
-        data[EArticleFields.VAT_CODE] = self.combo_vat_code.currentData()
-        data[EArticleFields.CONTAINER_TYPE] = self.combo_container_type.currentText()
-        data[EArticleFields.DEPOSIT] = self.dsb_deposit.value()
-
-        is_update = self.uid is not None
-        add_article(self.ui.model.data_path, self.ui.model.git_add, data, article_id=self.uid, rename=is_update)
-        self.accept()
+            is_saved = True
+            if is_json_data_changed(self.article, data):  # unchanged article: do not create a new version
+                is_saved = self.try_save(partial(add_article, self.ui.model.data_path, self.ui.model.is_git_add_enabled, data, article_id=self.uid, rename=self.uid is not None))
+            if is_saved:
+                self.is_close_confirmed = True
+                self.accept()

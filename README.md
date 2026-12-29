@@ -2,7 +2,7 @@
 
 [![GitHub release (latest by date)](https://img.shields.io/github/v/release/timounger/ElsterBooksHome)](https://github.com/timounger/ElsterBooksHome/releases/latest)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-red.svg)](https://github.com/timounger/ElsterBooksHome/blob/master/LICENSE.md)
-[![Python version](https://img.shields.io/badge/python-3.11.9-blue)](https://www.python.org/downloads/release/python-3119/)
+[![Python version](https://img.shields.io/badge/python-3.14.10-blue)](https://www.python.org/downloads/release/python-31410/)
 [![Code style: autopep8](https://img.shields.io/badge/code%20style-autopep8-green.svg)](https://github.com/hhatto/autopep8)
 ![GitHub Repo stars](https://img.shields.io/github/stars/timounger/ElsterBooksHome)
 ![Downloads](https://img.shields.io/github/downloads/timounger/ElsterBooksHome/total)
@@ -15,13 +15,13 @@ ElsterBooks unterstützt Sie bei der elektronischen Buchführung für Ihr Untern
 
 - Einnahmen, Ausgaben und Dokumente erfassen
 - EÜR, USt, UStVA und DATEV-Export
-- Rechnungen erstellen (Excel, PDF, X-Rechnung, ZUGFeRD)
+- Rechnungen erstellen (Excel, PDF, XRechnung, ZUGFeRD)
 - Kunden- und Kontaktverwaltung
 
 ## ⭐ Highlights
 
 - KI-gestützte Datenerkennung für Dokumente
-- E-Rechnungsimport (X-Rechnung und ZUGFeRD)
+- E-Rechnungsimport (XRechnung und ZUGFeRD)
 - FinTS-Bankanbindung mit intelligenter Zuordnung
 
 ## ⚡ Installation / Nutzung
@@ -33,7 +33,7 @@ ElsterBooks unterstützt Sie bei der elektronischen Buchführung für Ihr Untern
 
 ## 🖥️ Systemanforderungen
 
-- Windows 10/11 (32/64 Bit)
+- Windows 10/11 (64 Bit)
 
 ## 📚 Dokumentation
 

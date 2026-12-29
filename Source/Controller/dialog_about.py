@@ -7,24 +7,27 @@
 
 import sys
 import logging
+import threading
 from typing import TYPE_CHECKING, Any
 import markdown
 
 from PyQt6.QtGui import QIcon, QPixmap, QPainter, QTransform, QCloseEvent
 from PyQt6.QtWidgets import QDialog, QVBoxLayout, QTextEdit
-from PyQt6.QtCore import Qt, QTimer, QRectF
+from PyQt6.QtCore import Qt, QTimer, QRectF, pyqtSignal
 from PyQt6.QtSvg import QSvgRenderer
 
 from Source.version import APP_NAME, APP_DESCRIPTION, __version__, HOMEPAGE_URL, __copyright__, __license__, GIT_SHORT_SHA, BUILD_NAME
 from Source.Util.app_data import ICON_APP, ICON_UPDATE_LIGHT, ICON_UPDATE_DARK, ICON_TICK_GREEN, ICON_CROSS_RED, thread_dialog, \
     ICON_LICENSE_LIGHT, ICON_LICENSE_DARK, LICENSE_FILE
 from Source.Views.dialogs.dialog_about_ui import Ui_AboutDialog
-from Source.Model.update_service import get_tool_update_status
-from Source.Worker.update_downloader import UpdateDownloader, generate_and_start_updater_script
+from Source.Model.update_service import get_newer_version
+from Source.Worker.update_downloader import UpdateDownloader, install_update_and_restart
 if TYPE_CHECKING:
     from Source.Controller.main_window import MainWindow
 
 log = logging.getLogger(__name__)
+
+INTERRUPT_TIMEOUT = 5000  # time in ms to wait for the update download thread to stop
 
 
 class LicenseDialog(QDialog):
@@ -50,7 +53,6 @@ class LicenseDialog(QDialog):
         """!
         @brief Display the license dialog modally.
         """
-        self.show()
         self.exec()
 
 
@@ -58,8 +60,10 @@ class AboutDialog(QDialog, Ui_AboutDialog):
     """!
     @brief Dialog showing application information and update status.
     @param ui : main window
-    @param auto_update : If True, the update process starts automatically when the dialog is opened.
+    @param auto_update : If True, the download starts automatically as soon as a newer version has been found.
     """
+
+    version_checked_signal = pyqtSignal(object)  # newer version, empty if up to date, None if the check failed
 
     def __init__(self, ui: "MainWindow", auto_update: bool = False, *args: Any, **kwargs: Any) -> None:  # pylint: disable=keyword-arg-before-vararg
         super().__init__(parent=ui, *args, **kwargs)  # type: ignore
@@ -69,7 +73,8 @@ class AboutDialog(QDialog, Ui_AboutDialog):
         self.ui = ui
         self.auto_update = auto_update
 
-        self.download_finished = False
+        self.is_download_finished = False
+        self.update_error = ""  # reason why the last download failed
         self.angle = 0
         self.timer = QTimer(self.lbl_update_icon)
         self.timer.timeout.connect(self.rotate)
@@ -77,6 +82,7 @@ class AboutDialog(QDialog, Ui_AboutDialog):
 
         self.update_downloader = UpdateDownloader()
         self.update_downloader.status_signal.connect(self.download_update_status)
+        self.update_downloader.error_signal.connect(self.download_update_error)
         self.update_downloader.finish_signal.connect(self.download_update_finish)
 
         thread_dialog(self)
@@ -87,44 +93,19 @@ class AboutDialog(QDialog, Ui_AboutDialog):
         """
         log.debug("Starting About dialog")
 
-        self.ui.model.monitor.apply_dialog_theme(self)
+        self.ui.model.theme_manager.apply_dialog_theme(self)
 
         self.lbl_productName.setText(APP_NAME)
         self.lbl_productDescription.setText(APP_DESCRIPTION)
 
         if not BUILD_NAME:
-            btn_text = ""
-            lbl_text = ""
-            icon = ""
-            newer_tool_version = get_tool_update_status()
-            if newer_tool_version is not None:
-                if newer_tool_version:
-                    btn_text = f"Update auf Version {newer_tool_version} durchführen"
-                    self.update_downloader.latest_version = newer_tool_version
-                else:
-                    lbl_text = f"{APP_NAME} ist aktuell"
-                    icon = ICON_TICK_GREEN
-            else:
-                lbl_text = "Die Versionsaktualität konnte nicht überprüft werden."
-                icon = ICON_CROSS_RED
-
-            # buttons
             self.btn_update.clicked.connect(self.update_btn_clicked)
-            if not btn_text:
-                self.btn_update.hide()
-            self.btn_update.setText(btn_text)
-            # icon
-            if icon:
-                self.lbl_update_icon.setPixmap(QPixmap(icon))
-            else:
-                self.lbl_update_icon.hide()
-            # label
-            if not lbl_text:
-                self.lbl_update_status.hide()
-            self.lbl_update_status.setText(lbl_text)
-
-            if self.auto_update:
-                self.update_btn_clicked()
+            self.btn_update.hide()
+            self.lbl_update_icon.hide()
+            self.lbl_update_status.setText("Suche nach Updates…")
+            self.version_checked_signal.connect(self.show_version_status)
+            # daemon thread: a slow connection must not block the application
+            threading.Thread(target=lambda: self.version_checked_signal.emit(get_newer_version()), daemon=True).start()
         else:
             self.btn_update.hide()
             self.lbl_update_icon.hide()
@@ -141,22 +122,41 @@ class AboutDialog(QDialog, Ui_AboutDialog):
         self.lbl_version.setText(version_info)
         self.lbl_copyright.setText(__copyright__)
         self.lbl_license.setText(license_text)
-        self.btn_license.setIcon(QIcon(ICON_LICENSE_LIGHT if self.ui.model.monitor.is_light_theme() else ICON_LICENSE_DARK))
+        self.btn_license.setIcon(QIcon(ICON_LICENSE_LIGHT if self.ui.model.theme_manager.is_light_theme() else ICON_LICENSE_DARK))
         self.btn_license.clicked.connect(lambda: LicenseDialog(self.ui))
         self.lbl_home.setText(home_link)
         self.lbl_home.setOpenExternalLinks(True)
-        self.imagePlaceholder.setPixmap(QPixmap(ICON_APP))
+        self.lbl_logo.setPixmap(QPixmap(ICON_APP))
         self.setWindowTitle(f"Über {APP_NAME}")
         self.setWindowIcon(QIcon(ICON_APP))
 
-        self.show()
         self.exec()
+
+    def show_version_status(self, newer_tool_version: str | None) -> None:
+        """!
+        @brief Show the result of the update check and start the update if desired.
+        @param newer_tool_version : newer version, empty if the application is up to date, None if the check failed.
+        """
+        if not self.isVisible():  # closed in the meantime
+            return
+        if newer_tool_version:
+            self.update_downloader.latest_version = newer_tool_version
+            self.lbl_update_status.hide()
+            self.btn_update.setText(f"Update auf Version {newer_tool_version} durchführen")
+            self.btn_update.show()
+            if self.auto_update:
+                self.update_btn_clicked()
+        else:
+            is_checked = newer_tool_version is not None
+            self.lbl_update_status.setText(f"{APP_NAME} ist aktuell" if is_checked else "Die Versionsaktualität konnte nicht überprüft werden.")
+            self.lbl_update_icon.setPixmap(QPixmap(ICON_TICK_GREEN if is_checked else ICON_CROSS_RED))
+            self.lbl_update_icon.show()
 
     def update_btn_clicked(self) -> None:
         """!
         @brief Start the update download or trigger the updater script if download is complete.
         """
-        if not self.download_finished:
+        if not self.is_download_finished:
             if self.timer.isActive():
                 self.timer.stop()
             # buttons
@@ -164,7 +164,7 @@ class AboutDialog(QDialog, Ui_AboutDialog):
             # icon
             container_size = 48  # slightly larger than your icon, space for rotation
             icon_size = 32  # Original size of the SVG
-            is_light_theme = self.ui.model.monitor.is_light_theme()
+            is_light_theme = self.ui.model.theme_manager.is_light_theme()
             renderer = QSvgRenderer(ICON_UPDATE_LIGHT if is_light_theme else ICON_UPDATE_DARK)
             pixmap = QPixmap(container_size, container_size)
             pixmap.fill(Qt.GlobalColor.transparent)
@@ -178,15 +178,20 @@ class AboutDialog(QDialog, Ui_AboutDialog):
             self.lbl_update_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.rotation_pixmap = pixmap
             # label
+            self.update_error = ""
             self.lbl_update_status.show()
             lbl_text = "Update wird heruntergeladen"
             self.lbl_update_status.setText(lbl_text)
 
             self.start_label_rotation()
             self.update_downloader.start()
-        else:
-            generate_and_start_updater_script()
+        elif install_update_and_restart():
             sys.exit()
+        else:
+            self.is_download_finished = False
+            self.btn_update.setText("Update wiederholen")
+            self.lbl_update_status.show()
+            self.lbl_update_status.setText("Update kann nicht installiert werden")
 
     def rotate(self) -> None:
         """!
@@ -220,12 +225,6 @@ class AboutDialog(QDialog, Ui_AboutDialog):
         speed_ms = 25
         self.timer.start(speed_ms)
 
-    def stop_label_rotation(self) -> None:
-        """!
-        @brief Stop the animation timer for the rotating icon.
-        """
-        self.timer.stop()
-
     def download_update_status(self, text: str) -> None:
         """!
         @brief Update the status text during the download process.
@@ -233,22 +232,29 @@ class AboutDialog(QDialog, Ui_AboutDialog):
         """
         self.lbl_update_status.setText(f"Update wird heruntergeladen - {text}")
 
-    def download_update_finish(self, success_status: bool) -> None:
+    def download_update_error(self, text: str) -> None:
+        """!
+        @brief Store why the update failed. It is shown when the download is finished.
+        @param text : error text.
+        """
+        self.update_error = text
+
+    def download_update_finish(self, is_successful: bool) -> None:
         """!
         @brief Handle completion of the update download.
-        @param success_status : True if the download was successful.
+        @param is_successful : True if the download was successful.
         """
         if self.timer.isActive():
             self.timer.stop()
-        if success_status:
+        if is_successful:
             # buttons
             self.btn_update.show()
-            self.btn_update.setText(f"Zum Abschließen des Updates hier klicken!\n{APP_NAME} muss anschließend manuell gestartet werden.")
+            self.btn_update.setText(f"Zum Abschließen des Updates hier klicken.\n{APP_NAME} wird anschließend neu gestartet.")
             # icon
             self.lbl_update_icon.hide()
             # label
             self.lbl_update_status.hide()
-            self.download_finished = True
+            self.is_download_finished = True
         else:
             # buttons
             self.btn_update.show()
@@ -258,7 +264,13 @@ class AboutDialog(QDialog, Ui_AboutDialog):
             self.lbl_update_icon.setPixmap(QPixmap(ICON_CROSS_RED))
             # label
             self.lbl_update_status.show()
-            self.lbl_update_status.setText("Update fehlgeschlagen")
+            self.lbl_update_status.setText(self.update_error or "Update fehlgeschlagen")
+
+    def reject(self) -> None:
+        """!
+        @brief Close the dialog by the escape key the same way as by the close button, otherwise the download would continue.
+        """
+        self.close()
 
     def closeEvent(self, event: QCloseEvent | None) -> None:  # pylint: disable=invalid-name
         """!
@@ -266,5 +278,6 @@ class AboutDialog(QDialog, Ui_AboutDialog):
         @param event : Close event.
         """
         self.update_downloader.requestInterruption()
+        self.update_downloader.wait(INTERRUPT_TIMEOUT)
         if event is not None:
             event.accept()

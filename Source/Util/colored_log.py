@@ -49,8 +49,8 @@ def get_format(line_no: bool = False, threads: bool = False) -> str:
 
 def init_console_logging(level: int, threads: bool = False) -> None:
     """!
-    @brief Initializes logging for console output.
-           Line numbers are active in DEBUG level or lower.
+    @brief Initialize logging for console output.
+           Line numbers are only active in DEBUG level. Existing handlers of the root logger are removed.
     @param level : root log level
     @param threads : include thread names in log strings
     """
@@ -67,7 +67,7 @@ def init_console_logging(level: int, threads: bool = False) -> None:
 class ColorFormatter(logging.Formatter):
     """!
     @brief Logging formatter that colors logging messages depending on their level.
-    @param fmt : [optional] override format with a complete custom log format -> ignores all other parameters
+    @param fmt : [optional] override format with a complete custom log format -> ignores line_no and threads
     @param line_no : [optional] include line number in log format string
     @param threads : [optional] include thread names in log format string
     @param date_format : [optional] date format

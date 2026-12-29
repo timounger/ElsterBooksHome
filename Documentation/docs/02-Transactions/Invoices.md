@@ -16,7 +16,7 @@ Der Rechnungsempfänger wird über ein **Dropdown-Menü** ausgewählt.
 Die Daten stammen aus:
 
 - **Empfänger:** dem ausgewählten Kontakt  
-- **Rechnungssteller:** den Unternehmensdaten, die in den Einstellungen hinterlegt sind  
+- **Rechnungssteller:** den persönlichen Daten, die in den Einstellungen hinterlegt sind  
 
 Für individuelle Anpassungen kann der **Erweiterte Modus** aktiviert werden.
 

@@ -1,6 +1,6 @@
-# Kontoverbindung
+# Bankverbindung
 
-## Transaktionen abfragen
+## Transaktionen abrufen
 
 Mit dieser Funktion können Sie eine sichere Verbindung zu Ihrem Bankkonto herstellen und Ihre Transaktionen abrufen.
 
@@ -15,5 +15,6 @@ Folgen Sie stets den Anweisungen Ihres Bankensystems.
 
 Nach erfolgreichem Abruf können offene Zahlungen automatisch zugeordnet werden:
 
-- **Einnahmen:** Zuordnung über die Rechnungsnummer  
-- **Ausgaben:** Zuordnung erfolgt derzeit nur anhand des Rechnungsbetrags → dies kann zu Fehlzuordnungen führen
+- **Einnahmen:** Betrag und Rechnungsnummer im Verwendungszweck müssen passen.  
+- **Ausgaben:** Der Betrag muss passen und zusätzlich entweder die Rechnungsnummer oder der Handelspartner mit einer Zahlung bis 60 Tage nach dem Rechnungsdatum.  
+- **Unsichere Zuordnungen:** Passt bei einer Ausgabe nur der Betrag, zeigt ElsterBooks die mögliche Zahlung an. Sie entscheiden, ob sie dazugehört.

@@ -7,16 +7,19 @@
 
 from datetime import datetime, time
 from openpyxl import Workbook
+from openpyxl.cell.cell import TYPE_STRING
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet import table
 from openpyxl.worksheet.worksheet import Worksheet
 from openpyxl.styles import Font, PatternFill, Alignment
 from openpyxl.styles.borders import Border, Side
 
+from Source.Util.text_util import remove_control_chars
+
 FONT_SIZE = 11
 FONT_NAME = "Calibri"
 MAX_COLUMN_WIDTH = 30
-MAX_ROW_HEIGHT = 1.3
+LINE_HEIGHT = 1.3
 
 # https://www.farb-tabelle.de/de/farbtabelle.htm
 COLOR_BLACK = "000000"
@@ -42,7 +45,7 @@ NUMBER_FORMAT_PERCENT = "0%"
 NUMBER_FORMAT_DATETIME = "YYYY-MM-DD HH:MM:SS"
 NUMBER_FORMAT_TIME = "hh:mm"
 
-PAGE_MARGIN_FACTOR = 1 / 2.54  # convert cm to inch
+INCH_PER_CM = 1 / 2.54  # convert cm to inch
 
 
 class XLSCreator:
@@ -68,8 +71,8 @@ class XLSCreator:
         """!
         @brief Add a styled table to the worksheet range.
         @param worksheet : target worksheet to modify
-        @param max_col : maximum column count for the table range
-        @param max_row : maximum row count for the table range
+        @param max_col : last column of the table range, 1-based
+        @param max_row : last row of the table range, 1-based
         @param min_col : starting column for the table range, 1-based (default is first column)
         @param min_row : starting row for the table range, 1-based (default is first row)
         """
@@ -93,19 +96,19 @@ class XLSCreator:
         @param bottom : bottom margin value in cm
         """
         if left is not None:
-            worksheet.page_margins.left = left * PAGE_MARGIN_FACTOR
+            worksheet.page_margins.left = left * INCH_PER_CM
         if right is not None:
-            worksheet.page_margins.right = right * PAGE_MARGIN_FACTOR
+            worksheet.page_margins.right = right * INCH_PER_CM
         if top is not None:
-            worksheet.page_margins.top = top * PAGE_MARGIN_FACTOR
+            worksheet.page_margins.top = top * INCH_PER_CM
         if bottom is not None:
-            worksheet.page_margins.bottom = bottom * PAGE_MARGIN_FACTOR
+            worksheet.page_margins.bottom = bottom * INCH_PER_CM
 
     def set_column_autowidth(self, worksheet: Worksheet, limited: bool = True) -> None:
         """!
-        @brief Set automatic column width of worksheet.
+        @brief Set automatic column width of worksheet. Columns without content are hidden.
         @param worksheet : target worksheet to modify
-        @param limited : True: limit to MAX_COLUMN_WIDTH, False: no limit
+        @param limited : True: limit to MAX_COLUMN_WIDTH, ignore the first row and use only the first line of each cell, False: use all lines without limit
         """
         for i, col_cells in enumerate(worksheet.columns, start=1):
             max_col_len = 0
@@ -130,19 +133,19 @@ class XLSCreator:
         @param limited : True: use default row height, False: auto-height based on content
         """
         for i, row_cells in enumerate(worksheet.rows, start=1):
-            row_height = MAX_ROW_HEIGHT
+            row_height = LINE_HEIGHT
             if not limited:
                 for cell in row_cells:
                     if cell.value is not None:
-                        row_height = max(row_height, len(str(cell.value).split("\n")) * MAX_ROW_HEIGHT)
+                        row_height = max(row_height, len(str(cell.value).split("\n")) * LINE_HEIGHT)
             worksheet.row_dimensions[i].height = row_height * self.font_size
 
     def set_cell(self, ws: Worksheet, row: int, column: int, value: str | int | float | datetime | time | None = None,
                  font_name: str | None = None, color: str | None = None, font_size: int | None = None,
                  bold: bool = False, italic: bool = False, strike: bool = False, underline: str | None = None,
-                 vert_align: str | None = None, fill_color: str | None = None,
+                 script_align: str | None = None, fill_color: str | None = None,
                  align: str | None = None, align_vert: str | None = "center", wrap_text: bool = False,
-                 number_format: str | None = None, border: Border | None = None) -> None:
+                 number_format: str | None = None, border: Border | None = None, is_formula: bool = False) -> None:
         """!
         @brief Set cell value with font, alignment, fill and border styling
                Font: https://openpyxl.readthedocs.io/en/stable/api/openpyxl.styles.fonts.html
@@ -152,28 +155,33 @@ class XLSCreator:
         @param row : row index (1-based)
         @param column : column index (1-based)
         @param value : cell value [numeric, time, string, bool, None]
-        @param font_name : font name (default is Calibri)
+        @param font_name : font name (default is the font of the XLSCreator)
         @param color : font color e.g. "FF0000" for red
         @param font_size : font size
         @param bold : status if cell content should be bold
         @param italic : status if cell content should be italic
         @param strike : True to apply strikethrough formatting
         @param underline : underline options ['double', 'doubleAccounting', 'single', 'singleAccounting']
-        @param vert_align : vertical align options ['superscript', 'subscript', 'baseline']
+        @param script_align : vertical align options ['superscript', 'subscript', 'baseline']
         @param fill_color : background fill color of cell
         @param align : horizontal text align option ["general", "left", "center", "right", "fill", "justify", "centerContinuous", "distributed"]
         @param align_vert : vertical text align of cell ["top", "center", "bottom", "justify", "distributed"]
         @param wrap_text : wrap text
         @param number_format : number format of cell
         @param border : border of cell
+        @param is_formula : True if the value is a formula, other texts are never calculated even if they start with "="
         """
         if font_name is None:
             font_name = self.font_name
         if font_size is None:
             font_size = self.font_size
+        if isinstance(value, str):
+            value = remove_control_chars(value)
         cell = ws.cell(row=row, column=column, value=value)
+        if isinstance(value, str) and not is_formula:
+            cell.data_type = TYPE_STRING
         cell.font = Font(name=font_name, color=color, size=font_size, bold=bold, italic=italic,
-                         strikethrough=strike, underline=underline, vertAlign=vert_align)
+                         strikethrough=strike, underline=underline, vertAlign=script_align)
         if fill_color is not None:
             cell.fill = PatternFill(fill_type="solid", start_color=fill_color, end_color=fill_color)
         cell.alignment = Alignment(horizontal=align, vertical=align_vert, wrap_text=wrap_text)

@@ -10,17 +10,16 @@ import logging
 import enum
 from typing import Any
 
-from Source.Util.app_data import SCHEMATA_PATH
-from Source.Model.data_handler import read_json_files, get_file_names_in_folder, validate_data, read_json_file, \
-    set_general_json_data, fill_data, get_file_name, add_json, add_appendix, get_date_title, delete_data, PDF_TYPE, \
-    clean_data
+from Source.Model.data_handler import read_json_files, get_file_names_in_folder, validate_data, \
+    set_general_json_data, fill_data, get_file_name, add_json_with_attachment, get_date_title, remove_entry, PDF_TYPE, \
+    find_orphaned_files
 
 log = logging.getLogger(__name__)
 
-JSON_VERSION_DOCUMENT = "01.00.00"
+JSON_VERSION_DOCUMENT = "01.01.00"
 
 DOCUMENT_FOLDER = "document"
-DOCUMENT_FILE_PATH = os.path.join(DOCUMENT_FOLDER, "files")
+DOCUMENT_ATTACHMENT_FOLDER = os.path.join(DOCUMENT_FOLDER, "files")
 DOCUMENT_TYPE = "document"
 DOCUMENT_SCHEMA_FILE = "document_schema.json"
 
@@ -34,6 +33,7 @@ class EDocumentFields(str, enum.Enum):
     ID = "id"
     DESCRIPTION = "description"
     DOCUMENT_DATE = "document_date"
+    COMMENT = "comment"
     ATTACHMENT = "attachment"
 
 
@@ -43,23 +43,22 @@ DOCUMENT_TEMPLATE = {
     EDocumentFields.ID: "",
     EDocumentFields.DESCRIPTION: "",
     EDocumentFields.DOCUMENT_DATE: "",
+    EDocumentFields.COMMENT: "",
     EDocumentFields.ATTACHMENT: ""
 }
 
 
-def validate_document(data: dict[EDocumentFields, Any]) -> list[str]:
+def validate_document(data: dict[EDocumentFields, Any]) -> list[Any]:
     """!
     @brief Validate document data against schema.
     @param data : document data to validate.
-    @return List of validation error messages.
+    @return List of validation errors.
     """
-    schemata_path = os.path.join(SCHEMATA_PATH, DOCUMENT_SCHEMA_FILE)
-    schemata = read_json_file(schemata_path)
-    _, errors = validate_data(data, schemata)
+    _, errors = validate_data(data, DOCUMENT_SCHEMA_FILE)
     return errors
 
 
-def read_document(path: str) -> list[dict[EDocumentFields, str]]:
+def read_documents(path: str) -> list[dict[EDocumentFields, str]]:
     """!
     @brief Read all document records.
     @param path : data directory path.
@@ -68,15 +67,15 @@ def read_document(path: str) -> list[dict[EDocumentFields, str]]:
     return read_json_files(os.path.join(path, DOCUMENT_FOLDER), DOCUMENT_TEMPLATE)
 
 
-def add_document(path: str, add: bool, document_data: dict[EDocumentFields, str], document_id: str | None = None,
-                 appendix_file: str | None = None, rename: bool = False) -> None:
+def add_document(path: str, is_git_add_enabled: bool, document_data: dict[EDocumentFields, str], document_id: str | None = None,
+                 attachment_file: str | None = None, rename: bool = False) -> None:
     """!
     @brief Add or update document data and attachment.
     @param path : data directory path.
-    @param add : whether to git-add the exported file.
+    @param is_git_add_enabled : whether to git-add a new file.
     @param document_data : document data to export.
     @param document_id : unique document identifier.
-    @param appendix_file : document attachment file path.
+    @param attachment_file : document attachment file path.
     @param rename : whether to rename the file based on document data.
     """
     uid = set_general_json_data(document_data, DOCUMENT_TYPE, EDocumentFields.JSON_TYPE,
@@ -84,46 +83,45 @@ def add_document(path: str, add: bool, document_data: dict[EDocumentFields, str]
                                 EDocumentFields.ID, document_id)
     date = document_data[EDocumentFields.DOCUMENT_DATE]
     title = get_file_name([get_date_title(date), document_data[EDocumentFields.DESCRIPTION]], uid)
-    if (appendix_file is not None) or rename:
-        if appendix_file is None:
+    if (attachment_file is not None) or rename:
+        if attachment_file is None:
             if document_data[EDocumentFields.ATTACHMENT]:
                 _, file_extension = os.path.splitext(document_data[EDocumentFields.ATTACHMENT])
             else:
                 file_extension = PDF_TYPE  # compatibility with old version without existing attachment
         else:
-            _, file_extension = os.path.splitext(appendix_file)
+            _, file_extension = os.path.splitext(attachment_file)
         file_extension = file_extension.lower()
         document_data[EDocumentFields.ATTACHMENT] = f"{title}{file_extension}"
     id_field = EDocumentFields.ID if (document_id is not None) else None
     instance = fill_data(DOCUMENT_TEMPLATE, document_data)
-    add_json(add, instance, title, uid, os.path.join(path, DOCUMENT_FOLDER), id_field=id_field, rename=rename)
-    if (appendix_file is not None) or rename:
-        add_appendix(title, uid, os.path.join(path, DOCUMENT_FILE_PATH), add, appendix_file=appendix_file)
+    add_json_with_attachment(is_git_add_enabled, instance, title, uid, os.path.join(path, DOCUMENT_FOLDER), os.path.join(path, DOCUMENT_ATTACHMENT_FOLDER),
+                             id_field=id_field, attachment_file=attachment_file, rename=rename)
 
 
-def clean_documents(path: str) -> None:
+def find_orphaned_documents(path: str) -> tuple[list[str], list[str]]:
     """!
-    @brief Clean up orphaned document files and data.
+    @brief Find document files without attachment and attachments without document file.
     @param path : data directory path.
+    @return Tuple of the orphaned files and the data files that are not readable.
     """
-    documents = read_document(path)
-    clean_data(path, documents, DOCUMENT_FOLDER, DOCUMENT_FILE_PATH, EDocumentFields.ID, EDocumentFields.ATTACHMENT)
+    return find_orphaned_files(path, DOCUMENT_FOLDER, DOCUMENT_ATTACHMENT_FOLDER, EDocumentFields.ID, EDocumentFields.ATTACHMENT)
 
 
-def remove_document(path: str, document_id: str) -> None:
+def delete_document(path: str, document_id: str) -> bool:
     """!
-    @brief Remove document data and attachment.
+    @brief Delete document data and attachment.
     @param path : data directory path.
     @param document_id : unique document identifier to delete.
+    @return True if the data has been deleted completely, False if a file is still in use.
     """
-    delete_data(os.path.join(path, DOCUMENT_FOLDER), document_id, id_field=EDocumentFields.ID)
-    delete_data(os.path.join(path, DOCUMENT_FILE_PATH), document_id)
+    return remove_entry(os.path.join(path, DOCUMENT_FOLDER), os.path.join(path, DOCUMENT_ATTACHMENT_FOLDER), document_id, EDocumentFields.ID)
 
 
-def get_document_files(path: str) -> list[str]:
+def get_document_attachment_names(path: str) -> list[str]:
     """!
-    @brief Get all document attachment file names.
+    @brief Get the names of all document attachments without file extension.
     @param path : data directory path.
-    @return List of document attachment file names.
+    @return List of document attachment file names without extension.
     """
-    return get_file_names_in_folder(os.path.join(path, DOCUMENT_FILE_PATH))
+    return get_file_names_in_folder(os.path.join(path, DOCUMENT_ATTACHMENT_FOLDER))

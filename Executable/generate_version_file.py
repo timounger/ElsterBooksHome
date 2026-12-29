@@ -29,11 +29,10 @@ version_info = VSVersionInfo(
         mask=0x0,
         # Contains a bitmask that specifies the Boolean attributes of the file.
         flags=0x0,
-        # THe operating system for which this flag was designed
-        # 0x4 - NT and there no need to change it.
+        # The operating system for which this file was designed
+        # 0x0 - operating system not specified
         OS=0x0,
-        # The general type of file.
-        # 0x1 - the function is not defined for this fileType
+        # subtype is not used for this file type
         subtype=0x0,
         # Creation date and time stamp.
         date=(0, 0)

@@ -170,12 +170,12 @@ nav:
   - Export:
       - Steuerdokumente: 04-Exports/TaxDocuments.md
       - Export: 04-Exports/Export.md
-      - Kontoverbindung: 04-Exports/BankAccounts.md
+      - Bankverbindung: 04-Exports/BankAccounts.md
       - PDF-Toolbox: 04-Exports/PDFTools.md
       - Update: 04-Exports/Updates.md
       - Git-Aktionen: 04-Exports/GitActions.md
   - Einstellungen:
-      - Unternehmensdaten: 05-Settings/CompanyInfo.md
+      - Persönliche Daten: 05-Settings/CompanyInfo.md
       - Buchhaltung: 05-Settings/Accounting.md
       - Standardwerte: 05-Settings/Defaults.md
       - E-Mail-Vorlagen: 05-Settings/MailTemplate.md

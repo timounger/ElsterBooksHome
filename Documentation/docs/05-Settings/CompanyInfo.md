@@ -1,4 +1,4 @@
-# Unternehmensdaten
+# Persönliche Daten
 
 Über den Button `Persönliche Daten ändern` können Sie alle relevanten Unternehmensinformationen bearbeiten.
 

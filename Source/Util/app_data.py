@@ -1,7 +1,7 @@
 """!
 ********************************************************************************
 @file   app_data.py
-@brief  Data module (path related constants and functions)
+@brief  Application paths, resources, persistent settings and system helper functions
 ********************************************************************************
 """
 
@@ -23,7 +23,7 @@ import inspect
 
 from packaging.version import Version
 
-IS_WINDOWS = platform.system() == 'Windows'
+IS_WINDOWS = platform.system() == "Windows"
 
 if IS_WINDOWS:
     import win32crypt  # pylint: disable=import-error
@@ -33,32 +33,32 @@ else:
 from PyQt6.QtCore import QSettings, QByteArray  # pylint: disable=wrong-import-position
 from PyQt6.QtGui import QActionGroup, QAction  # pylint: disable=wrong-import-position
 
-from Source.version import APP_NAME, __author__, running_as_exe, BUILD_NUITKA  # pylint: disable=wrong-import-position
+from Source.version import APP_NAME, __author__, is_running_as_exe, BUILD_NUITKA  # pylint: disable=wrong-import-position
 if TYPE_CHECKING:
     from Source.Controller.main_window import MainWindow
 # autopep8: on
 
 # Fix for PyInstaller + mt940 (stdout may be None)
 if sys.stdout is None:
-    sys.stdout = io.TextIOWrapper(io.BytesIO(), encoding='utf-8')
+    sys.stdout = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
 if sys.stderr is None:
-    sys.stderr = io.TextIOWrapper(io.BytesIO(), encoding='utf-8')
+    sys.stderr = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
 
 log = logging.getLogger(__name__)
 
-if running_as_exe():
+if is_running_as_exe():
     if BUILD_NUITKA:
         _EXE_DIR = os.path.dirname(os.path.abspath(sys.executable))
     else:
         _EXE_DIR = "."
-    CREATE_GIT_PATH = _EXE_DIR
-    REL_PATH = "Data"
+    GIT_REPO_PATH = _EXE_DIR
+    DATA_PATH = "Data"
     TOOLS_FOLDER = "Tools"
     EXPORT_PATH = "Export"
     PLUGINS_PATH = "plugins"
 else:
-    CREATE_GIT_PATH = "../"
-    REL_PATH = "../Data"
+    GIT_REPO_PATH = "../"
+    DATA_PATH = "../Data"
     TOOLS_FOLDER = "../Resources/Tools"
     EXPORT_PATH = "../Export"
     PLUGINS_PATH = "plugins"
@@ -93,24 +93,26 @@ def thread_dialog(dialog: Any) -> None:
         dialog.ui.qt_exception_hook.exception_caught.emit(err_msg)
 
 
-def run_subprocess(command: list[str]) -> CompletedProcess[str]:
+def run_subprocess(command: list[str], encoding: str | None = None) -> CompletedProcess[str]:
     """!
     @brief Run subprocess without opening a terminal window.
     @param command : command line arguments list for subprocess.run.
+    @param encoding : encoding of the output. None for the system encoding.
     @return CompletedProcess with captured stdout and stderr.
     """
     startupinfo = subprocess.STARTUPINFO()
     startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-    result = subprocess.run(command, capture_output=True, text=True, check=True, startupinfo=startupinfo)
+    result = subprocess.run(command, capture_output=True, text=True, encoding=encoding, errors="replace", check=True, startupinfo=startupinfo)
     return result
 
 
-def open_subprocess(command: list[str]) -> None:
+def open_subprocess(command: list[str], working_dir: str | None = None) -> None:
     """!
     @brief Open a GUI subprocess non-blocking.
     @param command : command line arguments list for subprocess.Popen.
+    @param working_dir : working directory of the subprocess. None for the current directory.
     """
-    subprocess.Popen(command, text=True)  # pylint: disable=consider-using-with
+    subprocess.Popen(command, text=True, cwd=working_dir)  # pylint: disable=consider-using-with
 
 
 def get_computer_name() -> str:
@@ -132,12 +134,12 @@ def open_explorer(explorer_path: str, open_folder: bool = False) -> None:
     @param open_folder : True to open the folder directly, False to open explorer with the item selected.
     """
     win_path = explorer_path.replace("/", "\\")
-    command = f"explorer {win_path}" if open_folder else f"explorer /select, {win_path}"
+    command = f'explorer "{win_path}"' if open_folder else f'explorer /select,"{win_path}"'  # quotes for names with comma
     with subprocess.Popen(command):
         pass
 
 
-def group_menu(parent: "MainWindow", actions: list[QAction], current_value: Any, match_values: list[Any]) -> QActionGroup:
+def create_action_group(parent: "MainWindow", actions: list[QAction], current_value: Any, match_values: list[Any]) -> QActionGroup:
     """!
     @brief Create an exclusive action group and check the matching action.
     @param parent : parent window controller.
@@ -172,7 +174,7 @@ def try_load_plugin(name: str, path: str) -> Any:
             spec.loader.exec_module(module)
             return module
     except Exception as e:
-        log.error("Plugin '%s' konnte nicht geladen werden: %s", name, e)
+        log.error("Plugin '%s' could not be loaded: %s", name, e)
     return None
 
 
@@ -184,7 +186,7 @@ def load_plugins(plugin_dir: str | None = None) -> list[Any]:
     """
     if plugin_dir is None:
         plugin_dir = PLUGINS_PATH
-    plugins = []
+    plugins: list[Any] = []
     if not os.path.isdir(plugin_dir):
         return plugins
     for file_name in sorted(os.listdir(plugin_dir)):
@@ -300,6 +302,7 @@ ICON_OPEN_AI_LIGHT = resource_path("Resources/Icon/openai_light.png")
 ICON_OPEN_AI_DARK = resource_path("Resources/Icon/openai_dark.png")
 ICON_GEMINI = resource_path("Resources/Icon/gemini.png")
 ICON_MISTRAL = resource_path("Resources/Icon/mistral.png")
+ICON_GROQ = resource_path("Resources/Icon/groq.png")
 
 # License
 LICENSE_FILE = resource_path("LICENSE.md")
@@ -348,7 +351,7 @@ class ETab(int, enum.Enum):
     SETTINGS = 6
 
 
-class DocView(enum.IntEnum):
+class EDocView(enum.IntEnum):
     """!
     @brief Index of document view.
     """
@@ -372,7 +375,7 @@ class EInvoiceOption(str, enum.Enum):
     """
     EXCEL = "Excel erstellen"
     PDF = "PDF erstellen"
-    XML = "X-Rechnung erstellen"
+    XML = "XRechnung erstellen"
     ZUGFERD = "ZUGFeRD erstellen"
 
 
@@ -384,6 +387,7 @@ class EAiType(str, enum.Enum):
     OPEN_AI = "OpenAI"
     GEMINI = "Gemini"
     MISTRAL = "Mistral"
+    GROQ = "Groq"
     OLLAMA = "Ollama"
 
 
@@ -397,21 +401,21 @@ SECTION_FINTS = "FINTS"
 KEY_TAB = "last_tab"
 DEFAULT_TAB = ETab.DASHBOARD.value
 KEY_DOC_VIEW = "last_doc_view"
-DEFAULT_DOC_VIEW = DocView.PDF
+DEFAULT_DOC_VIEW = EDocView.PDF
 KEY_THEME = "darkmode"
 DEFAULT_THEME = ETheme.SYSTEM
 KEY_VERBOSITY = "verbosity"
 DEFAULT_LOG_LEVEL = logging.WARNING
 KEY_LAST_DIR_PATH = "last_dir"
-DEFAULT_LAST_PATH = "./"
-KEY_OUTPUT_PATH = "output_path"
-DEFAULT_OUTPUT_PATH = "./"
-KEY_UPDATE_VERSION = "update_version"
-DEFAULT_UPDATE_VERSION = "0.0.0"
+DEFAULT_LAST_DIR_PATH = "./"
+KEY_DISMISSED_VERSION = "update_version"
+DEFAULT_DISMISSED_VERSION = "0.0.0"
 KEY_INVOICE_OPTION = "invoice_option"
 DEFAULT_INVOICE_OPTION = EInvoiceOption.ZUGFERD
 KEY_QR_CODE = "qr_code"
+KEY_RECORD_INCOME = "record_income"
 DEFAULT_QR_CODE = False
+DEFAULT_RECORD_INCOME = False
 KEY_BEVERAGE_MODE = "beverage_mode"
 DEFAULT_BEVERAGE_MODE = False
 
@@ -423,20 +427,20 @@ DEFAULT_COLUMN: dict[str, Any] = {}
 
 KEY_AI_TYPE = "ai_type"
 DEFAULT_AI_TYPE = EAiType.DEACTIVATED
+NO_STORED_MODEL = ""  # the default model of the AI is used
 KEY_OLLAMA_MODEL = "ollama_model"
-DEFAULT_OLLAMA_MODEL = ""
 KEY_GPT_MODEL = "gpt_model"
-DEFAULT_GPT_MODEL = ""
 KEY_GEMINI_MODEL = "gemini_model"
-DEFAULT_GEMINI_MODEL = ""
 KEY_MISTRAL_MODEL = "mistral_model"
-DEFAULT_MISTRAL_MODEL = ""
+KEY_GROQ_MODEL = "groq_model"
 KEY_GPT_API_KEY = "api_key"
 DEFAULT_GPT_API_KEY = ""
 KEY_GEMINI_API_KEY = "gemini_api_key"
 DEFAULT_GEMINI_API_KEY = ""
 KEY_MISTRAL_API_KEY = "mistral_api_key"
 DEFAULT_MISTRAL_API_KEY = ""
+KEY_GROQ_API_KEY = "groq_api_key"
+DEFAULT_GROQ_API_KEY = ""
 
 KEY_BLZ = "blz"
 DEFAULT_BLZ = ""
@@ -466,16 +470,16 @@ def get_settings_handle() -> QSettings:
     return SETTINGS_HANDLE
 
 
-def get_registry_value(handle: QSettings, key: str, none_err: bool = True) -> Any:
+def get_registry_value(handle: QSettings, key: str, is_value_required: bool = True) -> Any:
     """!
-    @brief Reads the registry value with given handle and key.
+    @brief Read the registry value with given handle and key.
     @param handle : QSettings/SETTINGS instance positioned within a group.
     @param key : registry key to look up.
-    @param none_err : [True] raise error if setting is None; [False] allow None as valid setting.
+    @param is_value_required : [True] raise error if setting is None; [False] allow None as valid setting.
     @return value that is mapped to the given key or raises a KeyError if key not found in handle.
     """
     value = handle.value(key, defaultValue=None)
-    if none_err and value is None:
+    if is_value_required and value is None:
         raise KeyError(f"{key} not found in group {handle.group()}")
     return value
 
@@ -507,11 +511,12 @@ def _decrypt_string(encrypted_value: str | bytes) -> str:
 
 def clear_settings() -> None:
     """!
-    @brief Clear registry settings to write defaults at next startup.
+    @brief Delete the general, table column and AI settings (including the API keys), so that the default values are used.
+           The FinTS access data is kept.
     """
     log.warning("Set default configuration settings")
     handle = get_settings_handle()
-    # do not delete group SECTION_SALES
+    # the access data of FinTS is kept
     for group in [SECTION_SETTINGS, SECTION_TABLE_COLUMN, SECTION_AI]:
         handle.beginGroup(group)
         handle.remove("")  # delete group
@@ -520,7 +525,7 @@ def clear_settings() -> None:
 
 def write_last_tab(tab_idx: int) -> None:
     """!
-    @brief Writes the last tab to persistent storage.
+    @brief Write the last tab to persistent storage.
     @param tab_idx : tab index.
     """
     handle = get_settings_handle()
@@ -531,7 +536,7 @@ def write_last_tab(tab_idx: int) -> None:
 
 def read_last_tab() -> int:
     """!
-    @brief Reads the last tab from persistent storage.
+    @brief Read the last tab from persistent storage.
     @return last selected tab index.
     """
     handle = get_settings_handle()
@@ -547,9 +552,9 @@ def read_last_tab() -> int:
     return tab_idx
 
 
-def write_last_doc_view(view: DocView) -> None:
+def write_last_doc_view(view: EDocView) -> None:
     """!
-    @brief Writes the last document view to persistent storage.
+    @brief Write the last document view to persistent storage.
     @param view : document view.
     """
     handle = get_settings_handle()
@@ -558,16 +563,16 @@ def write_last_doc_view(view: DocView) -> None:
     handle.endGroup()
 
 
-def read_last_doc_view() -> DocView:
+def read_last_doc_view() -> EDocView:
     """!
-    @brief Reads the last document view from persistent storage.
+    @brief Read the last document view from persistent storage.
     @return last document view.
     """
     handle = get_settings_handle()
     try:
         handle.beginGroup(SECTION_SETTINGS)
         view_index = int(get_registry_value(handle, KEY_DOC_VIEW))
-        view = DocView(view_index)
+        view = EDocView(view_index)
     except Exception as e:
         log.debug("Last View not found, using default values (%s)", str(e))
         view = DEFAULT_DOC_VIEW
@@ -576,39 +581,9 @@ def read_last_doc_view() -> DocView:
     return view
 
 
-def write_output_path_settings(output_path: str) -> None:
-    """!
-    @brief Writes the output path settings to persistent storage.
-    @param output_path : file output directory path.
-    """
-    handle = get_settings_handle()
-    handle.beginGroup(SECTION_SETTINGS)
-    handle.setValue(KEY_OUTPUT_PATH, output_path)
-    handle.endGroup()
-
-
-def read_output_path_settings() -> str:
-    """!
-    @brief Reads the output path settings from persistent storage.
-    @return file output directory path.
-    """
-    handle = get_settings_handle()
-    try:
-        handle.beginGroup(SECTION_SETTINGS)
-        output_path = str(get_registry_value(handle, KEY_OUTPUT_PATH))
-    except Exception as e:
-        log.debug("Output path settings not found, using default values (%s)", str(e))
-        if not os.path.exists(DEFAULT_OUTPUT_PATH):
-            os.mkdir(DEFAULT_OUTPUT_PATH)
-        output_path = DEFAULT_OUTPUT_PATH
-    finally:
-        handle.endGroup()
-    return output_path
-
-
 def write_theme_settings(theme: ETheme) -> None:
     """!
-    @brief Writes the theme settings to persistent storage.
+    @brief Write the theme settings to persistent storage.
     @param theme : current theme.
     """
     handle = get_settings_handle()
@@ -619,7 +594,7 @@ def write_theme_settings(theme: ETheme) -> None:
 
 def read_theme_settings() -> ETheme:
     """!
-    @brief Reads the theme settings from persistent storage.
+    @brief Read the theme settings from persistent storage.
     @return Theme settings (enum ETheme).
     """
     handle = get_settings_handle()
@@ -635,29 +610,32 @@ def read_theme_settings() -> ETheme:
     return theme
 
 
-def write_window_state(geometry: QByteArray, state: QByteArray) -> None:
+def write_window_state(geometry: QByteArray, state: QByteArray | None = None, name: str = "") -> None:
     """!
-    @brief Writes the window geometry and state to persistent storage.
+    @brief Write the window geometry and state to persistent storage.
     @param geometry : geometry (position, size) of the window as QByteArray.
-    @param state : state (dock widgets etc.) of the window as QByteArray.
+    @param state : state (dock widgets etc.) of the window as QByteArray, None if the window has no state.
+    @param name : name of a dialog, empty for the main window.
     """
     handle = get_settings_handle()
     handle.beginGroup(SECTION_SETTINGS)
-    handle.setValue(KEY_GEOMETRY, geometry)
-    handle.setValue(KEY_STATE, state)
+    handle.setValue(f"{name}{KEY_GEOMETRY}", geometry)
+    if state is not None:
+        handle.setValue(f"{name}{KEY_STATE}", state)
     handle.endGroup()
 
 
-def read_window_state() -> tuple[QByteArray | None, QByteArray | None]:
+def read_window_state(name: str = "") -> tuple[QByteArray | None, QByteArray | None]:
     """!
-    @brief Reads the window geometry and state from persistent storage.
-    @return window geometry and state as QByteArray.
+    @brief Read the window geometry and state from persistent storage.
+    @param name : name of a dialog, empty for the main window.
+    @return window geometry and state as QByteArray, None for values that are not stored.
     """
     handle = get_settings_handle()
     try:
         handle.beginGroup(SECTION_SETTINGS)
-        geometry = get_registry_value(handle, KEY_GEOMETRY)
-        state = get_registry_value(handle, KEY_STATE)
+        geometry = get_registry_value(handle, f"{name}{KEY_GEOMETRY}")
+        state = get_registry_value(handle, f"{name}{KEY_STATE}", is_value_required=False)
     except Exception as e:
         log.debug("WindowsSettings not found, using default values (%s)", str(e))
         geometry = state = None
@@ -666,30 +644,30 @@ def read_window_state() -> tuple[QByteArray | None, QByteArray | None]:
     return geometry, state
 
 
-def write_update_version(version: str) -> None:
+def write_dismissed_version(version: str) -> None:
     """!
-    @brief Writes the last reminded tool version for update to persistent storage.
-    @param version : last reminded version.
+    @brief Write the version whose update banner has been closed to persistent storage.
+    @param version : version that is not shown again.
     """
     handle = get_settings_handle()
     handle.beginGroup(SECTION_SETTINGS)
-    handle.setValue(KEY_UPDATE_VERSION, version)
+    handle.setValue(KEY_DISMISSED_VERSION, version)
     handle.endGroup()
 
 
-def read_update_version() -> str:
+def read_dismissed_version() -> str:
     """!
-    @brief Reads the last reminded tool version from persistent storage.
-    @return last reminded version.
+    @brief Read the version whose update banner has been closed from persistent storage.
+    @return version that is not shown again.
     """
     handle = get_settings_handle()
     try:
         handle.beginGroup(SECTION_SETTINGS)
-        version = str(get_registry_value(handle, KEY_UPDATE_VERSION))
+        version = str(get_registry_value(handle, KEY_DISMISSED_VERSION))
         Version(version)  # try if valid version
     except Exception as e:
         log.debug("Update version settings not found, using default values (%s)", str(e))
-        version = DEFAULT_UPDATE_VERSION
+        version = DEFAULT_DISMISSED_VERSION
     finally:
         handle.endGroup()
     return version
@@ -697,7 +675,7 @@ def read_update_version() -> str:
 
 def write_last_dir(dir_path: str) -> None:
     """!
-    @brief Writes the last directory to persistent storage.
+    @brief Write the last directory to persistent storage.
     @param dir_path : directory path.
     """
     handle = get_settings_handle()
@@ -708,7 +686,7 @@ def write_last_dir(dir_path: str) -> None:
 
 def read_last_dir() -> str:
     """!
-    @brief Reads the last directory from persistent storage.
+    @brief Read the last directory from persistent storage.
     @return directory path.
     """
     handle = get_settings_handle()
@@ -717,7 +695,7 @@ def read_last_dir() -> str:
         dir_path = str(get_registry_value(handle, KEY_LAST_DIR_PATH))
     except Exception as e:
         log.debug("Last directory settings not found, using default values (%s)", str(e))
-        dir_path = DEFAULT_LAST_PATH
+        dir_path = DEFAULT_LAST_DIR_PATH
     finally:
         handle.endGroup()
     return dir_path
@@ -725,7 +703,7 @@ def read_last_dir() -> str:
 
 def write_invoice_option(invoice_option: EInvoiceOption) -> None:
     """!
-    @brief Writes the invoice option to persistent storage.
+    @brief Write the invoice option to persistent storage.
     @param invoice_option : current invoice option.
     """
     handle = get_settings_handle()
@@ -736,7 +714,7 @@ def write_invoice_option(invoice_option: EInvoiceOption) -> None:
 
 def read_invoice_option() -> EInvoiceOption:
     """!
-    @brief Reads the invoice option from persistent storage.
+    @brief Read the invoice option from persistent storage.
     @return current invoice option.
     """
     handle = get_settings_handle()
@@ -751,65 +729,93 @@ def read_invoice_option() -> EInvoiceOption:
     return invoice_option
 
 
-def write_qr_code_settings(qr_code: bool) -> None:
+def write_qr_code_settings(is_enabled: bool) -> None:
     """!
-    @brief Writes the QR code settings to persistent storage.
-    @param qr_code : QR code status.
+    @brief Write the QR code settings to persistent storage.
+    @param is_enabled : True to enable the QR code.
     """
     handle = get_settings_handle()
     handle.beginGroup(SECTION_SETTINGS)
-    handle.setValue(KEY_QR_CODE, qr_code)
+    handle.setValue(KEY_QR_CODE, is_enabled)
     handle.endGroup()
 
 
 def read_qr_code_settings() -> bool:
     """!
-    @brief Reads the QR code settings from persistent storage.
+    @brief Read the QR code settings from persistent storage.
     @return True if QR code is enabled.
     """
     handle = get_settings_handle()
     try:
         handle.beginGroup(SECTION_SETTINGS)
-        qr_code = bool(get_registry_value(handle, KEY_QR_CODE) == "true")
+        is_enabled = bool(get_registry_value(handle, KEY_QR_CODE) == "true")
     except Exception as e:
         log.debug("QR Code not found, using default values (%s)", str(e))
-        qr_code = DEFAULT_QR_CODE
+        is_enabled = DEFAULT_QR_CODE
     finally:
         handle.endGroup()
-    return qr_code
+    return is_enabled
 
 
-def write_beverage_mode(enabled: bool) -> None:
+def write_record_income(is_enabled: bool) -> None:
     """!
-    @brief Writes the beverage dealer mode setting to persistent storage.
-    @param enabled : True to enable beverage dealer mode.
+    @brief Write the setting to record a created invoice as income to persistent storage.
+    @param is_enabled : True to record a created invoice as income.
     """
     handle = get_settings_handle()
     handle.beginGroup(SECTION_SETTINGS)
-    handle.setValue(KEY_BEVERAGE_MODE, enabled)
+    handle.setValue(KEY_RECORD_INCOME, is_enabled)
+    handle.endGroup()
+
+
+def read_record_income() -> bool:
+    """!
+    @brief Read the setting to record a created invoice as income from persistent storage.
+    @return True if a created invoice shall be recorded as income.
+    """
+    handle = get_settings_handle()
+    try:
+        handle.beginGroup(SECTION_SETTINGS)
+        is_enabled = get_registry_value(handle, KEY_RECORD_INCOME) in (True, "true")
+    except Exception as e:
+        log.debug("Record income setting not found, using default values (%s)", str(e))
+        is_enabled = DEFAULT_RECORD_INCOME
+    finally:
+        handle.endGroup()
+    return is_enabled
+
+
+def write_beverage_mode(is_enabled: bool) -> None:
+    """!
+    @brief Write the beverage dealer mode setting to persistent storage.
+    @param is_enabled : True to enable beverage dealer mode.
+    """
+    handle = get_settings_handle()
+    handle.beginGroup(SECTION_SETTINGS)
+    handle.setValue(KEY_BEVERAGE_MODE, is_enabled)
     handle.endGroup()
 
 
 def read_beverage_mode() -> bool:
     """!
-    @brief Reads the beverage dealer mode setting from persistent storage.
+    @brief Read the beverage dealer mode setting from persistent storage.
     @return True if beverage dealer mode is enabled.
     """
     handle = get_settings_handle()
     try:
         handle.beginGroup(SECTION_SETTINGS)
-        enabled = bool(get_registry_value(handle, KEY_BEVERAGE_MODE) == "true")
+        is_enabled = bool(get_registry_value(handle, KEY_BEVERAGE_MODE) == "true")
     except Exception as e:
         log.debug("Beverage mode not found, using default values (%s)", str(e))
-        enabled = DEFAULT_BEVERAGE_MODE
+        is_enabled = DEFAULT_BEVERAGE_MODE
     finally:
         handle.endGroup()
-    return enabled
+    return is_enabled
 
 
 def write_table_column(key: str, config: dict[str, bool]) -> None:
     """!
-    @brief Writes the column configuration to persistent storage.
+    @brief Write the column configuration to persistent storage.
     @param key : table key name.
     @param config : column configuration.
     """
@@ -821,7 +827,7 @@ def write_table_column(key: str, config: dict[str, bool]) -> None:
 
 def read_table_column(key: str) -> dict[str, bool]:
     """!
-    @brief Reads the column configuration from persistent storage.
+    @brief Read the column configuration from persistent storage.
     @param key : table key name.
     @return column configuration.
     """
@@ -839,7 +845,7 @@ def read_table_column(key: str) -> dict[str, bool]:
 
 def write_ai_type(ai_type: EAiType) -> None:
     """!
-    @brief Writes the AI type settings to persistent storage.
+    @brief Write the AI type settings to persistent storage.
     @param ai_type : current AI type.
     """
     handle = get_settings_handle()
@@ -850,7 +856,7 @@ def write_ai_type(ai_type: EAiType) -> None:
 
 def read_ai_type() -> EAiType:
     """!
-    @brief Reads the AI type settings from persistent storage.
+    @brief Read the AI type settings from persistent storage.
     @return AI type settings (enum EAiType).
     """
     handle = get_settings_handle()
@@ -868,7 +874,7 @@ def read_ai_type() -> EAiType:
 
 def write_gpt_model(model: str) -> None:
     """!
-    @brief Writes the GPT model settings to persistent storage.
+    @brief Write the GPT model settings to persistent storage.
     @param model : model name.
     """
     handle = get_settings_handle()
@@ -879,7 +885,7 @@ def write_gpt_model(model: str) -> None:
 
 def read_gpt_model() -> str:
     """!
-    @brief Reads the GPT model settings from persistent storage.
+    @brief Read the GPT model settings from persistent storage.
     @return GPT model name.
     """
     handle = get_settings_handle()
@@ -888,7 +894,7 @@ def read_gpt_model() -> str:
         model = str(get_registry_value(handle, KEY_GPT_MODEL))
     except Exception as e:
         log.debug("GPT model settings not found, using default values (%s)", str(e))
-        model = DEFAULT_GPT_MODEL
+        model = NO_STORED_MODEL
     finally:
         handle.endGroup()
     return model
@@ -896,7 +902,7 @@ def read_gpt_model() -> str:
 
 def write_gemini_model(model: str) -> None:
     """!
-    @brief Writes the Gemini model settings to persistent storage.
+    @brief Write the Gemini model settings to persistent storage.
     @param model : model name.
     """
     handle = get_settings_handle()
@@ -907,7 +913,7 @@ def write_gemini_model(model: str) -> None:
 
 def read_gemini_model() -> str:
     """!
-    @brief Reads the Gemini model settings from persistent storage.
+    @brief Read the Gemini model settings from persistent storage.
     @return Gemini model name.
     """
     handle = get_settings_handle()
@@ -916,7 +922,7 @@ def read_gemini_model() -> str:
         model = str(get_registry_value(handle, KEY_GEMINI_MODEL))
     except Exception as e:
         log.debug("Gemini model settings not found, using default values (%s)", str(e))
-        model = DEFAULT_GEMINI_MODEL
+        model = NO_STORED_MODEL
     finally:
         handle.endGroup()
     return model
@@ -924,7 +930,7 @@ def read_gemini_model() -> str:
 
 def write_mistral_model(model: str) -> None:
     """!
-    @brief Writes the Mistral model settings to persistent storage.
+    @brief Write the Mistral model settings to persistent storage.
     @param model : model name.
     """
     handle = get_settings_handle()
@@ -935,7 +941,7 @@ def write_mistral_model(model: str) -> None:
 
 def read_mistral_model() -> str:
     """!
-    @brief Reads the Mistral model settings from persistent storage.
+    @brief Read the Mistral model settings from persistent storage.
     @return Mistral model name.
     """
     handle = get_settings_handle()
@@ -944,7 +950,35 @@ def read_mistral_model() -> str:
         model = str(get_registry_value(handle, KEY_MISTRAL_MODEL))
     except Exception as e:
         log.debug("Mistral model settings not found, using default values (%s)", str(e))
-        model = DEFAULT_MISTRAL_MODEL
+        model = NO_STORED_MODEL
+    finally:
+        handle.endGroup()
+    return model
+
+
+def write_groq_model(model: str) -> None:
+    """!
+    @brief Write the Groq model settings to persistent storage.
+    @param model : model name.
+    """
+    handle = get_settings_handle()
+    handle.beginGroup(SECTION_AI)
+    handle.setValue(KEY_GROQ_MODEL, model)
+    handle.endGroup()
+
+
+def read_groq_model() -> str:
+    """!
+    @brief Read the Groq model settings from persistent storage.
+    @return Groq model name.
+    """
+    handle = get_settings_handle()
+    try:
+        handle.beginGroup(SECTION_AI)
+        model = str(get_registry_value(handle, KEY_GROQ_MODEL))
+    except Exception as e:
+        log.debug("Groq model settings not found, using default values (%s)", str(e))
+        model = NO_STORED_MODEL
     finally:
         handle.endGroup()
     return model
@@ -952,7 +986,7 @@ def read_mistral_model() -> str:
 
 def write_ollama_model(model: str) -> None:
     """!
-    @brief Writes the Ollama model settings to persistent storage.
+    @brief Write the Ollama model settings to persistent storage.
     @param model : model name.
     """
     handle = get_settings_handle()
@@ -963,7 +997,7 @@ def write_ollama_model(model: str) -> None:
 
 def read_ollama_model() -> str:
     """!
-    @brief Reads the Ollama model settings from persistent storage.
+    @brief Read the Ollama model settings from persistent storage.
     @return Ollama model name.
     """
     handle = get_settings_handle()
@@ -972,7 +1006,7 @@ def read_ollama_model() -> str:
         model = str(get_registry_value(handle, KEY_OLLAMA_MODEL))
     except Exception as e:
         log.debug("Ollama model settings not found, using default values (%s)", str(e))
-        model = DEFAULT_OLLAMA_MODEL
+        model = NO_STORED_MODEL
     finally:
         handle.endGroup()
     return model
@@ -980,7 +1014,7 @@ def read_ollama_model() -> str:
 
 def write_gpt_api_key(api_key: str) -> None:
     """!
-    @brief Writes GPT API key to persistent storage.
+    @brief Write GPT API key to persistent storage.
     @param api_key : current API key.
     """
     handle = get_settings_handle()
@@ -991,7 +1025,7 @@ def write_gpt_api_key(api_key: str) -> None:
 
 def read_gpt_api_key() -> str:
     """!
-    @brief Reads the GPT API key from persistent storage.
+    @brief Read the GPT API key from persistent storage.
     @return API key.
     """
     handle = get_settings_handle()
@@ -999,7 +1033,7 @@ def read_gpt_api_key() -> str:
         handle.beginGroup(SECTION_AI)
         api_key = _decrypt_string(get_registry_value(handle, KEY_GPT_API_KEY))
     except Exception as e:
-        log.debug("API key not found, using default values (%s)", str(e))
+        log.debug("GPT API key not found, using default values (%s)", str(e))
         api_key = DEFAULT_GPT_API_KEY
     finally:
         handle.endGroup()
@@ -1008,7 +1042,7 @@ def read_gpt_api_key() -> str:
 
 def write_gemini_api_key(api_key: str) -> None:
     """!
-    @brief Writes Gemini API key to persistent storage.
+    @brief Write Gemini API key to persistent storage.
     @param api_key : current API key.
     """
     handle = get_settings_handle()
@@ -1019,7 +1053,7 @@ def write_gemini_api_key(api_key: str) -> None:
 
 def read_gemini_api_key() -> str:
     """!
-    @brief Reads the Gemini API key from persistent storage.
+    @brief Read the Gemini API key from persistent storage.
     @return API key.
     """
     handle = get_settings_handle()
@@ -1027,7 +1061,7 @@ def read_gemini_api_key() -> str:
         handle.beginGroup(SECTION_AI)
         api_key = _decrypt_string(get_registry_value(handle, KEY_GEMINI_API_KEY))
     except Exception as e:
-        log.debug("API key not found, using default values (%s)", str(e))
+        log.debug("Gemini API key not found, using default values (%s)", str(e))
         api_key = DEFAULT_GEMINI_API_KEY
     finally:
         handle.endGroup()
@@ -1036,7 +1070,7 @@ def read_gemini_api_key() -> str:
 
 def write_mistral_api_key(api_key: str) -> None:
     """!
-    @brief Writes Mistral API key to persistent storage.
+    @brief Write Mistral API key to persistent storage.
     @param api_key : current API key.
     """
     handle = get_settings_handle()
@@ -1047,7 +1081,7 @@ def write_mistral_api_key(api_key: str) -> None:
 
 def read_mistral_api_key() -> str:
     """!
-    @brief Reads the Mistral API key from persistent storage.
+    @brief Read the Mistral API key from persistent storage.
     @return API key.
     """
     handle = get_settings_handle()
@@ -1055,8 +1089,36 @@ def read_mistral_api_key() -> str:
         handle.beginGroup(SECTION_AI)
         api_key = _decrypt_string(get_registry_value(handle, KEY_MISTRAL_API_KEY))
     except Exception as e:
-        log.debug("API key not found, using default values (%s)", str(e))
+        log.debug("Mistral API key not found, using default values (%s)", str(e))
         api_key = DEFAULT_MISTRAL_API_KEY
+    finally:
+        handle.endGroup()
+    return api_key
+
+
+def write_groq_api_key(api_key: str) -> None:
+    """!
+    @brief Write Groq API key to persistent storage.
+    @param api_key : current API key.
+    """
+    handle = get_settings_handle()
+    handle.beginGroup(SECTION_AI)
+    handle.setValue(KEY_GROQ_API_KEY, _encrypt_string(api_key))
+    handle.endGroup()
+
+
+def read_groq_api_key() -> str:
+    """!
+    @brief Read the Groq API key from persistent storage.
+    @return API key.
+    """
+    handle = get_settings_handle()
+    try:
+        handle.beginGroup(SECTION_AI)
+        api_key = _decrypt_string(get_registry_value(handle, KEY_GROQ_API_KEY))
+    except Exception as e:
+        log.debug("Groq API key not found, using default values (%s)", str(e))
+        api_key = DEFAULT_GROQ_API_KEY
     finally:
         handle.endGroup()
     return api_key
@@ -1064,7 +1126,7 @@ def read_mistral_api_key() -> str:
 
 def write_fints_blz(blz: str) -> None:
     """!
-    @brief Writes the FinTS BLZ to persistent storage.
+    @brief Write the FinTS BLZ to persistent storage.
     @param blz : bank code (Bankleitzahl).
     """
     handle = get_settings_handle()
@@ -1075,7 +1137,7 @@ def write_fints_blz(blz: str) -> None:
 
 def read_fints_blz() -> str:
     """!
-    @brief Reads the FinTS BLZ from persistent storage.
+    @brief Read the FinTS BLZ from persistent storage.
     @return bank code (Bankleitzahl).
     """
     handle = get_settings_handle()
@@ -1092,7 +1154,7 @@ def read_fints_blz() -> str:
 
 def write_fints_url(url: str) -> None:
     """!
-    @brief Writes the FinTS URL to persistent storage.
+    @brief Write the FinTS URL to persistent storage.
     @param url : FinTS server URL.
     """
     handle = get_settings_handle()
@@ -1103,7 +1165,7 @@ def write_fints_url(url: str) -> None:
 
 def read_fints_url() -> str:
     """!
-    @brief Reads the FinTS URL from persistent storage.
+    @brief Read the FinTS URL from persistent storage.
     @return FinTS server URL.
     """
     handle = get_settings_handle()
@@ -1120,7 +1182,7 @@ def read_fints_url() -> str:
 
 def write_fints_auth_data(user_id: str, pin: str) -> None:
     """!
-    @brief Writes FinTS authentication data to persistent storage.
+    @brief Write FinTS authentication data to persistent storage.
     @param user_id : FinTS user ID.
     @param pin : FinTS PIN.
     """
@@ -1133,7 +1195,7 @@ def write_fints_auth_data(user_id: str, pin: str) -> None:
 
 def read_fints_auth_data() -> tuple[str, str]:
     """!
-    @brief Reads the FinTS authentication data from persistent storage.
+    @brief Read the FinTS authentication data from persistent storage.
     @return user ID and PIN.
     """
     handle = get_settings_handle()
@@ -1152,7 +1214,7 @@ def read_fints_auth_data() -> tuple[str, str]:
 
 def write_fints_iban(iban: str) -> None:
     """!
-    @brief Writes the FinTS IBAN to persistent storage.
+    @brief Write the FinTS IBAN to persistent storage.
     @param iban : bank account IBAN.
     """
     handle = get_settings_handle()
@@ -1163,7 +1225,7 @@ def write_fints_iban(iban: str) -> None:
 
 def read_fints_iban() -> str:
     """!
-    @brief Reads the FinTS IBAN from persistent storage.
+    @brief Read the FinTS IBAN from persistent storage.
     @return bank account IBAN.
     """
     handle = get_settings_handle()
@@ -1180,7 +1242,7 @@ def read_fints_iban() -> str:
 
 def write_fints_tan_mechanism(tan_mechanism: str) -> None:
     """!
-    @brief Writes the FinTS TAN mechanism to persistent storage.
+    @brief Write the FinTS TAN mechanism to persistent storage.
     @param tan_mechanism : TAN mechanism.
     """
     handle = get_settings_handle()
@@ -1191,7 +1253,7 @@ def write_fints_tan_mechanism(tan_mechanism: str) -> None:
 
 def read_fints_tan_mechanism() -> str:
     """!
-    @brief Reads the FinTS TAN mechanism from persistent storage.
+    @brief Read the FinTS TAN mechanism from persistent storage.
     @return TAN mechanism.
     """
     handle = get_settings_handle()

@@ -8,7 +8,7 @@
 import logging
 from PIL import Image
 from PIL.Image import Image as PILImage
-import fitz  # PyMuPDF
+import pymupdf  # PyMuPDF
 import pytesseract
 from pytesseract import image_to_string
 
@@ -31,9 +31,9 @@ def convert_pdf_to_images(file_path: str, max_pages: int = 0) -> list[PILImage]:
     """
     images = []
 
-    with fitz.open(file_path) as pdf_document:
+    with pymupdf.open(file_path) as pdf_document:
         for i, page in enumerate(pdf_document):
-            if max_pages > 0 and i >= max_pages:
+            if 0 < max_pages <= i:
                 break
             pix = page.get_pixmap(dpi=300)
             image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)

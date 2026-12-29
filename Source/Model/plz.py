@@ -1,7 +1,7 @@
 """!
 ********************************************************************************
 @file   plz.py
-@brief  Get city name from PLZ.
+@brief  Load the mapping of postal codes (PLZ) to city names.
         other GitHub project: https://github.com/mdornseif/pyGeoDb
 ********************************************************************************
 """

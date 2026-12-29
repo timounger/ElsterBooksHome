@@ -10,8 +10,7 @@ import logging
 import enum
 from typing import Any
 
-from Source.Util.app_data import SCHEMATA_PATH
-from Source.Model.data_handler import read_json_file, validate_data, read_json_files, \
+from Source.Model.data_handler import COUNTRY_GERMANY, validate_data, read_json_files, \
     add_json, delete_data, fill_data, get_file_name, set_general_json_data
 
 CONTACT_FOLDER = "contacts"
@@ -70,7 +69,7 @@ CONTACT_TEMPLATE = {
         EContactFields.STREET_2: "",  # Straße 2 (BT-51)
         EContactFields.PLZ: "",  # PLZ (BT-53)
         EContactFields.CITY: "",  # Ort (BT-52)
-        EContactFields.COUNTRY: "DE",  # Land (BT-55)
+        EContactFields.COUNTRY: COUNTRY_GERMANY,  # Land (BT-55)
     },
     CONTACT_CONTACT_FIELD: {
         EContactFields.FIRST_NAME: "",  # Name (BT-56) first
@@ -81,15 +80,13 @@ CONTACT_TEMPLATE = {
 }
 
 
-def validate_contact(data: dict[EContactFields | str, Any]) -> list[str]:
+def validate_contact(data: dict[EContactFields | str, Any]) -> list[Any]:
     """!
     @brief Validate contact data against schema.
     @param data : contact data to validate.
-    @return List of validation error messages.
+    @return List of validation errors.
     """
-    schemata_path = os.path.join(SCHEMATA_PATH, CONTACT_SCHEMA_FILE)
-    schemata = read_json_file(schemata_path)
-    _, errors = validate_data(data, schemata)
+    _, errors = validate_data(data, CONTACT_SCHEMA_FILE)
     return errors
 
 
@@ -102,12 +99,12 @@ def read_contacts(path: str) -> list[dict[EContactFields | str, Any]]:
     return read_json_files(os.path.join(path, CONTACT_FOLDER), CONTACT_TEMPLATE)
 
 
-def add_contact(path: str, add: bool, contact: dict[EContactFields | str, Any],
+def add_contact(path: str, is_git_add_enabled: bool, contact: dict[EContactFields | str, Any],
                 contact_id: str | None = None, rename: bool = False) -> None:
     """!
     @brief Add or update contact data.
     @param path : data directory path.
-    @param add : whether to git-add the exported file.
+    @param is_git_add_enabled : whether to git-add a new file.
     @param contact : contact data to export.
     @param contact_id : unique contact identifier.
     @param rename : whether to rename the file based on contact data.
@@ -118,13 +115,14 @@ def add_contact(path: str, add: bool, contact: dict[EContactFields | str, Any],
     instance = fill_data(CONTACT_TEMPLATE, contact)
     title = get_file_name(instance[EContactFields.NAME], uid)
     id_field = EContactFields.ID if (contact_id is not None) else None
-    add_json(add, instance, title, uid, os.path.join(path, CONTACT_FOLDER), id_field=id_field, rename=rename)
+    add_json(is_git_add_enabled, instance, title, uid, os.path.join(path, CONTACT_FOLDER), id_field=id_field, rename=rename)
 
 
-def remove_contact(path: str, contact_id: str) -> None:
+def delete_contact(path: str, contact_id: str) -> bool:
     """!
-    @brief Remove contact data.
+    @brief Delete contact data.
     @param path : data directory path.
     @param contact_id : unique contact identifier to delete.
+    @return True if the file was deleted or does not exist, False if it is still in use.
     """
-    delete_data(os.path.join(path, CONTACT_FOLDER), contact_id, id_field=EContactFields.ID)
+    return delete_data(os.path.join(path, CONTACT_FOLDER), contact_id, id_field=EContactFields.ID)

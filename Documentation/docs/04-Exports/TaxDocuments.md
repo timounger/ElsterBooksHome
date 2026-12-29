@@ -13,7 +13,7 @@ Der spezifische Zeitraum wird hierbei ignoriert, da die gesamte Jahresbuchung be
 Aufgeführt werden:
 
 - Alle Umsatzsteuerbeträge des Jahres  
-- Bereits gemeldete und gezahlte Beträge aus den Umsatzsteuer-Voranmeldungen  
+- Beträge aus den Umsatzsteuer-Voranmeldungen für dieses Jahr, auch wenn sie noch nicht bezahlt sind  
 
 Die Differenz zeigt, ob eine **Nachzahlung fällig** ist oder eine **Erstattung** erfolgt.
 
@@ -24,9 +24,9 @@ Erstellt eine **Jahresübersicht** der Einnahmen und Ausgaben für das angegeben
 - Einnahmen und Ausgaben werden **gruppiert und summiert**.  
 - Umsatzsteuerbeträge werden **separat ausgewiesen**, wie im offiziellen Elster-Formular erforderlich.  
 - Berechnung basiert auf dem **Zahlungsdatum** der Buchungen.  
-- Umsatzsteuer-Voranmeldungen werden als wiederkehrende Einnahmen behandelt und bis zum 10. Januar des Folgejahres dem alten Jahr zugerechnet.
+- Zahlungen der Umsatzsteuer-Voranmeldung zählen als wiederkehrende Einnahmen oder Ausgaben und werden bis zum 10. Januar des Folgejahres dem alten Jahr zugerechnet.
 
 ## Gewinn- und Verlustrechnung (GuV)
 
 Die GuV-Funktion ist nur verfügbar, wenn sie in den Einstellungen aktiviert wurde.  
-Im Gegensatz zur EÜR erfolgt die Berechnung hier auf Basis des **Belegdatums**.  
+Im Gegensatz zur EÜR erfolgt die Berechnung hier auf Basis des **Rechnungsdatums**.  

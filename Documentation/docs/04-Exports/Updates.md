@@ -21,6 +21,7 @@ Mit dieser Funktion können alle Dateinamen **automatisch an die aktuellen Beleg
 - PDF ohne passende JSON-Datei  
 - JSON ohne passende PDF-Datei  
 
-Unvollständige Dateien werden automatisch gelöscht.  
+Unvollständige Dateien werden nach einer Rückfrage gelöscht, die die Anzahl und die Namen der Dateien nennt.  
+Ist eine JSON-Datei beschädigt oder gesperrt, wird nichts gelöscht.  
 
 Dies ist besonders nützlich, wenn beim Löschen eines Eintrags eine Datei noch geöffnet war und nur die Gegenstelle gelöscht wurde. So wird die Datenintegrität wiederhergestellt.

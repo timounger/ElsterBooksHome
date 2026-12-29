@@ -1,11 +1,12 @@
 """!
 ********************************************************************************
 @file   general_invoice.py
-@brief  Generate invoice documents in XLSX and PDF with ZUGFeRD support.
+@brief  Generate invoice documents in XLSX, PDF, ZUGFeRD and XRechnung format.
 ********************************************************************************
 """
 
 import os
+import time
 import logging
 from typing import Any
 from io import BytesIO
@@ -20,11 +21,11 @@ from PyQt6.QtWidgets import QMessageBox
 from Source.version import APP_NAME
 from Source.Util.app_data import EXPORT_PATH, LOGO_ZUGFERD, EInvoiceOption
 from Source.Util.openpyxl_util import XLSCreator
-from Source.Model.data_handler import get_file_name, convert_xlsx_to_pdf, delete_file, \
-    convert_to_de_date, convert_to_de_amount, convert_to_rate
+from Source.Model.data_handler import CURRENCY_EURO, get_created_file, get_file_name, remove_spaces, convert_xlsx_to_pdf, delete_file, \
+    convert_to_de_date, convert_to_de_amount, convert_to_de_unit_price, convert_to_rate
 from Source.Model.ZUGFeRD.drafthorse_data import INVOICE_TYPE, CURRENCY, \
     COUNTRY_CODE, PAYMENT_METHOD, VAT_CODE, UNIT
-from Source.Model.ZUGFeRD.drafthorse_import import create_value_description
+from Source.Model.ZUGFeRD.drafthorse_import import create_value_description, is_credit_note
 from Source.Model.ZUGFeRD.drafthorse_invoice import add_xml_to_pdf, create_factur_xml, convert_json_to_drafthorse_doc, fill_invoice_data
 
 log = logging.getLogger(__name__)
@@ -36,27 +37,31 @@ COLOR_MIDDLE_GREY = "E0E0E0"
 WHITE_BORDER = Border(right=Side(style="medium", color="FFFFFF"))
 SECTION_KEY = "SECTION_KEY"
 
-BOLD_SECTIONS = ["Fälliger Betrag"]
-OBLIGATION_SECTIONS = ["Betrag (Netto)", "Steuerbetrag", "Steuersatz", "Summe Positionen (Netto)",
-                       "Gesamt (Netto)", "Summe Umsatzsteuer", "Gesamt (Brutto)", "Fälliger Betrag"]
+DIRECT_DEBIT_CODE = "59"  # payment method, the customer must not transfer the amount
+MAX_EPC_NAME_LENGTH = 70
+MAX_EPC_REFERENCE_LENGTH = 140
+
+BOLD_DESCRIPTIONS = ["Fälliger Betrag"]
+MANDATORY_DESCRIPTIONS = ["Betrag (Netto)", "Steuerbetrag", "Steuersatz", "Summe Positionen (Netto)",
+                          "Gesamt (Netto)", "Summe Umsatzsteuer", "Gesamt (Brutto)", "Fälliger Betrag"]
 
 
 def write_data_to_excel(xls_creator: XLSCreator, ws: Worksheet, row: int, section_data: dict[str, str], title: str | None = None) -> int:
     """!
-    @brief Write a labeled data section with key-value pairs to the Excel worksheet.
+    @brief Write a labeled data section with key-value pairs to the Excel worksheet. Entries without a value are skipped unless they are mandatory.
     @param xls_creator : XLS creator instance.
     @param ws : target worksheet.
     @param row : current row index.
-    @param section_data : key-value pairs for the section.
+    @param section_data : key-value pairs for the section, the value SECTION_KEY marks a subheading.
     @param title : optional section title.
     @return next available row index.
     """
-    data_present = False  # check to prevent that only title is written
+    has_data = False  # check to prevent that only the title and subheadings are written
     for description, content in section_data.items():
-        if (content and (content != "0,00")) or (description in OBLIGATION_SECTIONS):
-            data_present = True
+        if (content and (content not in ("0,00", SECTION_KEY))) or (description in MANDATORY_DESCRIPTIONS):
+            has_data = True
             break
-    if data_present:
+    if has_data:
         description_column = 1
         content_column = 4
         description_column_letter = get_column_letter(description_column)
@@ -72,7 +77,7 @@ def write_data_to_excel(xls_creator: XLSCreator, ws: Worksheet, row: int, sectio
         count = 0
         last_section_name = ""
         for description, content in section_data.items():
-            if (content and (content != "0,00")) or (description in OBLIGATION_SECTIONS):
+            if (content and (content != "0,00")) or (description in MANDATORY_DESCRIPTIONS):
                 if content == SECTION_KEY:
                     last_section_name = description
                 else:
@@ -88,7 +93,7 @@ def write_data_to_excel(xls_creator: XLSCreator, ws: Worksheet, row: int, sectio
                         last_section_name = ""
                     fill_color = COLOR_LIGHT_GREY if (count % 2) else None
                     xls_creator.set_cell(ws, row, description_column, description, fill_color=fill_color, border=WHITE_BORDER)
-                    bold = title == "Gesamtsummen" and description in BOLD_SECTIONS
+                    bold = title == "Gesamtsummen" and description in BOLD_DESCRIPTIONS
                     xls_creator.set_cell(ws, row, content_column, content, align="left", wrap_text=True, fill_color=fill_color, border=WHITE_BORDER, bold=bold)
                     ws.merge_cells(f"{description_column_letter}{row}:{description_column_letter_end}{row}")
                     ws.merge_cells(f"{content_column_letter}{row}:I{row}")
@@ -104,14 +109,14 @@ def generate_epc_qr(invoice_data: dict[str, Any], box_size: int = 2, border: int
     @param invoice_data : invoice data as JSON dictionary.
     @param box_size : pixel size per QR module.
     @param border : border width in modules.
-    @return PNG image buffer or None if no amount present.
+    @return PNG image buffer or None if a transfer is not possible, e.g. credit note, direct debit, missing IBAN or account holder or foreign currency.
     """
     data_payment = invoice_data["payment"]
-    if data_payment["methods"]:
+    if data_payment["methods"] and (data_payment["methods"][0]["typeCode"] != DIRECT_DEBIT_CODE):
         payment_method = data_payment["methods"][0]
-        name = payment_method["accountName"]  # Name des Zahlungskontos (BT-85)
-        iban = payment_method["iban"]  # Kennung des Zahlungskontos (BT-84)
-        bic = payment_method["bic"]  # Kennung des Zahlungsdienstleisters (BT-86)
+        name = " ".join(payment_method["accountName"].split())  # Name des Zahlungskontos (BT-85)
+        iban = remove_spaces(payment_method["iban"])  # Kennung des Zahlungskontos (BT-84)
+        bic = remove_spaces(payment_method["bic"])  # Kennung des Zahlungsdienstleisters (BT-86)
     else:
         name = ""
         iban = ""
@@ -119,8 +124,9 @@ def generate_epc_qr(invoice_data: dict[str, Any], box_size: int = 2, border: int
     reference = data_payment["reference"]  # Verwendungszweck (BT-83)
     amount = invoice_data["totals"]["dueAmount"]  # Fälliger Betrag (BT-115)
     currency_code = invoice_data["currencyCode"]
+    is_transfer = bool(amount) and not is_credit_note(invoice_data["typeCode"], amount)  # the customer receives the amount of a credit note
 
-    if amount:  # generate only for present amount
+    if is_transfer and name and iban and (currency_code == CURRENCY_EURO):  # only euro transfers are supported by the QR code
         # Build EPC string
         epc_data = [
             "BCD",                    # Service tag (fix)
@@ -128,12 +134,12 @@ def generate_epc_qr(invoice_data: dict[str, Any], box_size: int = 2, border: int
             "1",                      # Character set (1 = UTF-8)
             "SCT",                    # Identification (SEPA Credit Transfer)
             bic,                      # BIC (optional, need in version 1)
-            name,                     # Beneficiary name
+            name[:MAX_EPC_NAME_LENGTH],  # Beneficiary name
             iban,                     # IBAN
             f"{currency_code}{amount:.2f}",  # Amount
             "",                       # Purpose (optional)
-            reference,                # Structured reference
-            ""                        # Unstructured remittance
+            "",                       # Structured reference (only for ISO 11649 numbers)
+            " ".join(reference.split())[:MAX_EPC_REFERENCE_LENGTH]  # Unstructured remittance
         ]
 
         epc_string = "\n".join(epc_data)
@@ -157,9 +163,10 @@ def generate_epc_qr(invoice_data: dict[str, Any], box_size: int = 2, border: int
 ##     Create Invoice    ##
 ###########################
 
-def convert_json_to_invoice(invoice_data: dict[str, Any], invoice_option: EInvoiceOption, create_qr_code: bool = False) -> None | str:
+def convert_json_to_invoice(invoice_data: dict[str, Any], invoice_option: EInvoiceOption, create_qr_code: bool = False) -> str | None:
     """!
-    @brief Convert JSON invoice data to XLSX/PDF/ZUGFeRD document.
+    @brief Create the invoice as XLSX, PDF, XRechnung XML or ZUGFeRD PDF in the export folder.
+           The totals in invoice_data are calculated in place, a message is shown if the PDF can not be created.
     @param invoice_data : invoice data as JSON dictionary.
     @param invoice_option : output format option.
     @param create_qr_code : whether to include EPC QR code.
@@ -187,7 +194,7 @@ def convert_json_to_invoice(invoice_data: dict[str, Any], invoice_option: EInvoi
         img_path = invoice_data["seller"]["logoData"]
         if img_path and os.path.exists(img_path):
             img = Image(img_path)
-            ws.add_image(img, 'H1')
+            ws.add_image(img, "H1")
         if needs_zugferd:
             ws.add_image(Image(LOGO_ZUGFERD), f"A{row}")
             xls_creator.set_cell(ws, row, 2, f"invoice by {APP_NAME}", bold=True, italic=True)
@@ -221,8 +228,9 @@ def convert_json_to_invoice(invoice_data: dict[str, Any], invoice_option: EInvoi
         section_data["Fälligkeitsdatum"] = convert_to_de_date(invoice_data["dueDate"])  # Fälligkeitsdatum der Zahlung (BT-9)
         section_data["Leistungs-/Lieferdatum"] = convert_to_de_date(invoice_data["deliveryDate"])  # Tatsächliches Lieferdatum (BT-72)
         if invoice_data["billingPeriodStartDate"]:
-            section_data["Leistungs-/Abrechnungszeitraum"] = convert_to_de_date(invoice_data["billingPeriodStartDate"]) + " bis " + \
-                convert_to_de_date(invoice_data["billingPeriodEndDate"])  # Rechnungszeitraum (BT-73, BT-74)
+            start_date = convert_to_de_date(invoice_data["billingPeriodStartDate"])
+            end_date = convert_to_de_date(invoice_data["billingPeriodEndDate"])
+            section_data["Leistungs-/Abrechnungszeitraum"] = f"{start_date} bis {end_date}"  # Rechnungszeitraum (BT-73, BT-74)
         section_data["Käuferreferenz"] = invoice_data["buyerReference"]  # Käuferreferenz (BT-10)
         section_data["Projektnummer"] = invoice_data["projectReference"]  # Projektnummer (BT-11)
         section_data["Vertragsnummer"] = invoice_data["contractReference"]  # Vertragsnummer (BT-12)
@@ -244,19 +252,19 @@ def convert_json_to_invoice(invoice_data: dict[str, Any], invoice_option: EInvoi
         if tender_references:
             for tender_reference in tender_references:
                 section_data["Ausschreibung/Los"] = tender_reference["id"]
-                break  # only one in dict
+                break  # only the first entry is used
         object_references = invoice_data.get("objectReferences", [])  # Objektreferenz (BT-18)
         if object_references:
             for object_reference in object_references:
                 section_data["Objektreferenz"] = object_reference["id"]
-                break  # only one in dict
+                break  # only the first entry is used
         buyer_accounting_accounts = invoice_data.get("buyerAccountingAccounts", [])  # Buchungskonto des Käufers (BT-19)
         if buyer_accounting_accounts:
             for buyer_accounting_account in buyer_accounting_accounts:
                 text = buyer_accounting_account["id"]
                 if text:
                     section_data["Buchungskonto des Käufers"] = text
-                break  # only one in dict
+                break  # only the first entry is used
         invoice_references = invoice_data.get("invoiceReferences", [])  # Rechnungsreferenz (BT-25, BT-26)
         if invoice_references:
             for invoice_reference in invoice_references:
@@ -264,7 +272,7 @@ def convert_json_to_invoice(invoice_data: dict[str, Any], invoice_option: EInvoi
                     text = invoice_reference["id"]
                     date = convert_to_de_date(invoice_reference["issueDate"])
                     section_data["Rechnungsreferenz"] = f"{text} ({date})"
-                break  # only one in dict
+                break  # only the first entry is used
         section_data["Bemerkung"] = invoice_data["note"]  # Bemerkung (BT-22)
         section_data["Einleitungstext"] = invoice_data["introText"]  # Einleitungstext
         row = write_data_to_excel(xls_creator, ws, row, section_data, "Rechnungsdaten")
@@ -278,7 +286,7 @@ def convert_json_to_invoice(invoice_data: dict[str, Any], invoice_option: EInvoi
         section_data["Registernummer"] = seller_data["tradeId"]  # Registernummer (BT-30)
         section_data["Umsatzsteuer-ID"] = seller_data["vatId"]  # Umsatzsteuer-ID (BT-31)
         section_data["Steuernummer"] = seller_data["taxId"]  # Steuernummer (BT-32)
-        section_data["WEE-Nummer"] = seller_data["weeeId"]  # WEEE-Nummer
+        section_data["WEEE-Nummer"] = seller_data["weeeId"]  # WEEE-Nummer
         section_data["Rechtliche Informationen"] = seller_data["legalInfo"]  # Rechtliche Informationen (BT-33)
         section_data["Elektronische Adresse"] = seller_data["electronicAddress"]  # Elektronische Adresse (BT-34)
         section_data["Webseite"] = seller_data["websiteText"]  # Webseite Text
@@ -335,7 +343,7 @@ def convert_json_to_invoice(invoice_data: dict[str, Any], invoice_option: EInvoi
             section_data["BIC"] = payment_method["bic"]  # Kennung des Zahlungsdienstleisters (BT-86)
             section_data["Name der Bank"] = payment_method["bankName"]  # Name der Bank
         section_data["Verwendungszweck"] = data_payment["reference"]  # Verwendungszweck (BT-83)
-        section_data["Zahlungsbedienungen"] = data_payment["terms"]  # Zahlungsbedingungen (BT-20)
+        section_data["Zahlungsbedingungen"] = data_payment["terms"]  # Zahlungsbedingungen (BT-20)
         row = write_data_to_excel(xls_creator, ws, row, section_data, "Zahlungsdetails")
 
         # Lieferdetails
@@ -376,7 +384,7 @@ def convert_json_to_invoice(invoice_data: dict[str, Any], invoice_option: EInvoi
             section_data["Beschreibung"] = data_item["description"]  # Beschreibung (BT-154)
             section_data["Menge"] = data_item["quantity"]  # Menge (BT-129)
             section_data["Einheit"] = create_value_description(data_item["quantityUnit"], UNIT)  # Einheit (BT-130) UNIT
-            section_data["Einzelpreis"] = convert_to_de_amount(data_item["netUnitPrice"])  # Einzelpreis (Netto) (BT-146)
+            section_data["Einzelpreis (Netto)"] = convert_to_de_unit_price(data_item["netUnitPrice"])  # Einzelpreis (Netto) (BT-146)
             if data_item["basisQuantity"] != 1:
                 section_data["Basismenge"] = data_item["basisQuantity"]  # Basismenge (BT-149)
             section_data["Gesamtpreis (Netto)"] = convert_to_de_amount(data_item["netAmount"])  # Gesamtpreis (Netto) (BT-131)
@@ -390,7 +398,7 @@ def convert_json_to_invoice(invoice_data: dict[str, Any], invoice_option: EInvoi
             section_data["Prozent"] = convert_to_rate(allowance_data["percent"])  # Prozent (BT-94)
             section_data["Grund"] = allowance_data["reason"]  # Grund (BT-97)
             section_data["Code des Grundes"] = allowance_data["reasonCode"]  # Code des Grundes (BT-98)
-            section_data["Steuerkategorie"] = allowance_data["vatCode"]  # Steuerkategorie (BT-95)
+            section_data["Steuerkategorie"] = create_value_description(allowance_data["vatCode"], VAT_CODE)  # Steuerkategorie (BT-95)
             section_data["Steuersatz"] = convert_to_rate(allowance_data["vatRate"])  # Steuersatz (BT-96)
             row = write_data_to_excel(xls_creator, ws, row, section_data, "Nachlass")
 
@@ -402,7 +410,7 @@ def convert_json_to_invoice(invoice_data: dict[str, Any], invoice_option: EInvoi
             section_data["Prozent"] = convert_to_rate(charge_data["percent"])  # Prozent (BT-101)
             section_data["Grund"] = charge_data["reason"]  # Grund (BT-104)
             section_data["Code des Grundes"] = charge_data["reasonCode"]  # Code des Grundes (BT-105)
-            section_data["Steuerkategorie"] = charge_data["vatCode"]  # Steuerkategorie (BT-102)
+            section_data["Steuerkategorie"] = create_value_description(charge_data["vatCode"], VAT_CODE)  # Steuerkategorie (BT-102)
             section_data["Steuersatz"] = convert_to_rate(charge_data["vatRate"])  # Steuersatz (BT-103)
             row = write_data_to_excel(xls_creator, ws, row, section_data, "Zuschlag")
 
@@ -413,8 +421,8 @@ def convert_json_to_invoice(invoice_data: dict[str, Any], invoice_option: EInvoi
             section_data["Steuersatz"] = convert_to_rate(tax_data["rate"])  # Steuersatz (BT-119)
             section_data["Gesamt (Netto)"] = convert_to_de_amount(tax_data["netAmount"])  # Gesamt (Netto) (BT-116)
             section_data["Steuerbetrag"] = convert_to_de_amount(tax_data["vatAmount"])  # Steuerbetrag (BT-117)
-            section_data["Grund der Steuerbefreiung"] = tax_data.get("exemptionReason", "")  # Befreiungsgrund (BT-120)
-            section_data["Grund der Steuerbefreiung (Code)"] = tax_data.get("exemptionReasonCode", "")  # Code für Befreiungsgrund (BT-121)
+            section_data["Befreiungsgrund"] = tax_data.get("exemptionReason", "")  # Befreiungsgrund (BT-120)
+            section_data["Code des Befreiungsgrundes"] = tax_data.get("exemptionReasonCode", "")  # Code für Befreiungsgrund (BT-121)
             row = write_data_to_excel(xls_creator, ws, row, section_data, f"Steuern {tax_name}")
 
         # Gesamtsummen
@@ -439,34 +447,39 @@ def convert_json_to_invoice(invoice_data: dict[str, Any], invoice_option: EInvoi
     file_description = get_file_name(f"Rechnung_{invoice_number}_{buyer_name}")
     file_name = f"{EXPORT_PATH}/{file_description}"
 
-    valid_xml = True
+    is_xml_valid = True
     if needs_xml:
         file_name_xml = f"{file_name}.xml"
-        valid_xml = create_factur_xml(doc, file_name_xml)
+        is_xml_valid = create_factur_xml(doc, file_name_xml)
 
-    if needs_excel:
+    if needs_excel and is_xml_valid:
         file_name_excel = f"{file_name}.xlsx"
-        xls_creator.save(filename=file_name_excel)
+        try:
+            xls_creator.save(filename=file_name_excel)
+        except OSError:
+            if needs_xml:
+                delete_file(file_name_xml)  # only required for the PDF
+            raise
 
     file_to_open = None
     if needs_xml:
         file_to_open = file_name_xml
-    if valid_xml:  # continue only if xml is valid or not created
+    if is_xml_valid:  # continue only if xml is valid or not created
         if needs_excel:
             file_to_open = file_name_excel
         if needs_pdf:
             # Convert Excel to PDF with LibreOffice
             file_name_pdf = f"{file_name}.pdf"
-            convert_xlsx_to_pdf(file_name_excel)
+            error_text = convert_xlsx_to_pdf(file_name_excel)
             delete_file(file_name_excel)
             file_to_open = file_name_pdf
-        if needs_zugferd:
-            # Add XML to PDF
-            success = add_xml_to_pdf(file_name_pdf, file_name_xml)
-            # remove Excel and XML File
-            delete_file(file_name_xml)
-            if not success:
-                QMessageBox.warning(None, "Schreibzugriff", "Rechnung konnte nicht erstellt werden.\nBitte schließen Sie die geöffnete Rechnung.")
+            if needs_zugferd:
+                # Add XML to PDF
+                if not error_text and not add_xml_to_pdf(file_name_pdf, file_name_xml):
+                    error_text = "Bitte schließen Sie die geöffnete Rechnung."
+                delete_file(file_name_xml)
+            if error_text:
+                QMessageBox.warning(None, "Rechnung erstellen", f"Rechnung konnte nicht erstellt werden.\n{error_text}")
                 file_to_open = None  # do not open if failed
     else:
         file_to_open = None  # do not open if failed
@@ -474,14 +487,14 @@ def convert_json_to_invoice(invoice_data: dict[str, Any], invoice_option: EInvoi
     return file_to_open
 
 
-def create_general_invoice(invoice_data: dict[str, Any], invoice_option: EInvoiceOption, create_qr_code: bool) -> None:
+def create_general_invoice(invoice_data: dict[str, Any], invoice_option: EInvoiceOption, create_qr_code: bool) -> str | None:
     """!
-    @brief Create invoice document and open it in the default application.
+    @brief Create invoice document.
     @param invoice_data : invoice data as JSON dictionary.
     @param invoice_option : output format option.
     @param create_qr_code : whether to include EPC QR code.
+    @return path of the created file or None on failure.
     """
+    start_time = time.time()
     file = convert_json_to_invoice(invoice_data, invoice_option, create_qr_code)
-
-    if file is not None:
-        os.startfile(os.path.abspath(file))
+    return get_created_file(file, start_time)

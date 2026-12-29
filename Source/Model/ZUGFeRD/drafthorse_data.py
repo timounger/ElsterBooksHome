@@ -4,14 +4,17 @@
 @brief  ZUGFeRD invoice data definitions and Factur-X mappings.
         For new drafthorse data add to following functions:
         - Doku: DEFAULT_INVOICE_DATA
-        - View XML: convert_facturx_to_json
+        - View XML: convert_facturx_to_json and convert_ubl_to_json
         - View XML: visualize_xml_invoice
         - Write XML: convert_json_to_drafthorse_doc
         - JSON Export: read_ui_data_to_json
         - JSON Import: write_json_data_to_ui
+        - JSON Import check: TEMPLATE_STRUCTURE
         - EXCEL: convert_json_to_invoice
 ********************************************************************************
 """
+
+from Source.Model.data_handler import CURRENCY_EURO
 
 EN_16931 = "urn:cen.eu:en16931:2017"  # COMFORT
 # EXTENDED = "urn:cen.eu:en16931:2017#conformant#urn:factur-x.eu:1p0:extended"
@@ -344,7 +347,7 @@ VAT_CODE = {
     "S": "Standard Rate",  # default
     "Z": "Nach dem Nullsatz zu versteuernde Waren",
     "E": "Steuerbefreit",
-    "AE": "Umkehrung der Steuerschuldschaft",
+    "AE": "Umkehrung der Steuerschuldnerschaft",
     "K": "Umsatzsteuerbefreit für innergemeinschaftliche Warenlieferungen",
     "G": "Freier Ausfuhrartikel, Steuer nicht erhoben",
     "O": "Dienstleistungen außerhalb des Steueranwendungsbereichs",
@@ -352,18 +355,15 @@ VAT_CODE = {
     "M": "IPSI (Steuer für Ceuta/Melilla)"
 }
 
-# Code für Befreiungsgrund (BT-121)
+# Code für Befreiungsgrund (BT-121), nur Codes der VATEX-Liste sind erlaubt (EN 16931 BR-CL-22)
 EXEMPTION_REASON_CODE = {
     "": "",  # default
-    "BR-AE-10": "Umkehrung der Steuerschuldnerschaft",
-    "BR-E-10": "Steuerbefreit",
-    "BR-G-10": "Steuer nicht erhoben aufgrund von Export außerhalb der EU",
-    "BR-IC-10": "Kein Ausweis der Umsatzsteuer bei innergemeinschaftlichen Lieferungen",
-    "BR-IG-10": "IGIC (Kanarische Inseln)",
-    "BR-IP-10": "IPSI (Ceuta/Melilla)",
-    "BR-O-10": "Nicht steuerbar",
-    "BR-S-10": "Umsatzsteuer mit Normalsatz",
-    "BR-Z-10": "Umsatzsteuer mit Nullsatz"
+    "VATEX-EU-AE": "Umkehrung der Steuerschuldnerschaft",
+    "VATEX-EU-IC": "Kein Ausweis der Umsatzsteuer bei innergemeinschaftlichen Lieferungen",
+    "VATEX-EU-G": "Steuer nicht erhoben aufgrund von Export außerhalb der EU",
+    "VATEX-EU-O": "Nicht steuerbar",
+    "VATEX-EU-132": "Steuerbefreit, z. B. Heilbehandlung, Bildung, Sport",
+    "VATEX-EU-135-1": "Steuerbefreit, z. B. Versicherung, Finanzen, Vermietung"
 }
 
 # Code für den Grund des Abschlag (BT-98) (BT-140)
@@ -585,7 +585,7 @@ DEFAULT_INVOICE_DATA = \
                 "reason": "",  # Grund (BT-97)
                 "reasonCode": "",  # Code des Grundes (BT-98)
                 "type": "percentage",  # not required TODO absolute oder percentage
-                "vatAmount": "",  # Steuerbetrag (Netto)
+                "vatAmount": "",  # Steuerbetrag
                 "vatCode": "S",  # Steuerkategorie (BT-95)
                 "vatRate": ""  # Steuersatz (BT-96)
             }
@@ -609,7 +609,7 @@ DEFAULT_INVOICE_DATA = \
                 "phone": ""  # Telefon (BT-57)
             },
             "electronicAddress": "",  # Elektronische Adresse (BT-49)
-            "electronicAddressTypeCode": "EM",  # (BT-34-1)
+            "electronicAddressTypeCode": "EM",  # (BT-49-1)
             "id": "",  # Käuferkennung (BT-46)
             "idTypeCode": "id",
             "name": "",  # Unternehmen (BT-44)
@@ -630,15 +630,15 @@ DEFAULT_INVOICE_DATA = \
                 "reason": "",  # Grund (BT-104)
                 "reasonCode": "",  # Code des Grundes (BT-105)
                 "type": "percentage",  # not required
-                "vatAmount": "",  # Steuerbetrag (Netto)
+                "vatAmount": "",  # Steuerbetrag
                 "vatCode": "S",  # Steuerkategorie (BT-102)
                 "vatRate": ""  # Steuersatz (BT-103)
             }
         ],
         "contractReference": "",  # Vertragsnummer (BT-12)
-        "currencyCode": "EUR",  # Währung (BT-5) CURRENCY
+        "currencyCode": CURRENCY_EURO,  # Währung (BT-5) CURRENCY
         "currencySymbol": "€",  # Währung Symbol
-        # Zahlungsdetails
+        # Lieferdetails
         "delivery": {
             # Lieferadresse
             "address": {
@@ -734,6 +734,7 @@ DEFAULT_INVOICE_DATA = \
             "taxExemptionReasonsDisplayMode": "shown",
             "thousandsSeparator": "."
         },
+        # Zahlungsdetails
         "payment": {
             "methods": [
                 {
@@ -763,7 +764,7 @@ DEFAULT_INVOICE_DATA = \
                 "line2": "",  # Straße 2 (BT-36)
                 "postCode": ""  # PLZ (BT-38)
             },
-            "applicableRule": "",  # Anzuwendende Regelung: Deutsche Kleinunternehmerregelung nach $ 19 UStG "germany-p19-ustg"
+            "applicableRule": "",  # Anzuwendende Regelung: Deutsche Kleinunternehmerregelung nach § 19 UStG "germany-p19-ustg"
             "contact": {
                 "email": "",  # E-Mail (BT-43)
                 "fax": "",  # Fax
@@ -771,10 +772,10 @@ DEFAULT_INVOICE_DATA = \
                 "phone": ""  # Telefon (BT-42)
             },
             "electronicAddress": "",  # Elektronische Adresse (BT-34)
-            "electronicAddressTypeCode": "EM",
+            "electronicAddressTypeCode": "EM",  # (BT-34-1)
             "id": "",  # Verkäuferkennung (BT-29)
             "legalInfo": "",  # Rechtliche Informationen (BT-33) z.B "Kein Ausweis von Umsatzsteuer, da Kleinunternehmer gemäß §19 UStG."
-            "logoData": "",  # Logo Pfad
+            "logoData": "",  # Logo-Pfad
             "name": "",  # Unternehmen (BT-27)
             "taxId": "",  # Steuernummer (BT-32)
             "tradeId": "",  # Registernummer (BT-30)

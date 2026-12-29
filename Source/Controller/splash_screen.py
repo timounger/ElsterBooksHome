@@ -23,7 +23,7 @@ log = logging.getLogger(__name__)
 
 def create_splash_screen() -> QDialog:
     """!
-    @brief Create and display the application splash screen.
+    @brief Create the application splash screen. It has to be shown by the caller.
     @return The initialized splash screen dialog.
     """
     splash = QDialog()

@@ -6,24 +6,24 @@
 """
 
 import os
+import errno
 import enum
 import logging
 from typing import Any
 
-from Source.Util.app_data import SCHEMATA_PATH
-from Source.Model.data_handler import read_json_file, validate_data, read_json_files, \
-    add_json, fill_data, set_general_json_data
+from Source.Model.data_handler import COUNTRY_GERMANY, validate_data, read_json_files, \
+    add_json, fill_data, set_general_json_data, JSON_TYPE
 
 log = logging.getLogger(__name__)
 
-JSON_VERSION_COMPANY = "02.03.00"
+JSON_VERSION_COMPANY = "03.00.00"
 
 COMPANY_FOLDER = "company"
 COMPANY_TYPE = "company"
 COMPANY_SCHEMA_FILE = "company_schema.json"
-COMPANY_JSON_FILE = "company_data"
+COMPANY_FILE_TITLE = "company_data"
 
-LOGO_BRIEF_PATH = f"{COMPANY_FOLDER}/logo.png"
+LOGO_PNG_PATH = f"{COMPANY_FOLDER}/logo.png"
 LOGO_SVG_PATH = f"{COMPANY_FOLDER}/logo.svg"
 
 COMPANY_ADDRESS_FIELD = "address"
@@ -64,20 +64,20 @@ class ECompanyFields(str, enum.Enum):
     BANK_NAME = "bankName"
     BANK_IBAN = "iban"
     BANK_BIC = "bic"
-    BANK_OWNER = "accountName"
+    ACCOUNT_HOLDER = "accountName"
     # booking
     SMALL_BUSINESS_REGULATION = "small_business_regulation"  # True: no UST; False: regular with UST
-    PROFIT_CALCULATION_CAPITAL = "profit_calculation_capital"  # True: GUV; False: EUR
-    AGREED_COST = "agreed_cost"  # True: vereinbarte Entgeld; False: Vereinnahme Entgeld
+    PROFIT_CALCULATION_CAPITAL = "profit_calculation_capital"  # True: GuV; False: EÜR
+    AGREED_COST = "agreed_cost"  # True: vereinbarte Entgelte (Soll); False: vereinnahmte Entgelte (Ist)
     TAX_RATES = "tax_rates"  # list with typical tax rates. first used as default
     # default
     QUARTERLY_SALES_TAX = "quarterly_sales_tax"  # True: quarterly UST; False: monthly UST
-    PAID = "payed"  # default paid status for receipt
-    BAR_PAID = "bar_payed"  # default bar paid status for receipt
+    PAID = "paid"  # default paid status for receipt
+    CASH_PAID = "bar_paid"  # default cash paid status for receipt
     INCOME_GROUP = "income_group"  # default income group
     EXPENDITURE_GROUP = "expenditure_group"  # default expenditure group
     GROUPS = "groups"  # receipt groups
-    INVOICE_NUMBER = "invoice_number"  # invoice number
+    INVOICE_NUMBER = "invoice_number"  # pattern for new invoice numbers
     PAYMENT_DAYS = "payment_days"  # payment days
     PAYMENT_PURPOSE = "payment_purpose"  # payment purpose
     MAIL_SUBJECT = "mail_subject"  # mail subject
@@ -115,7 +115,7 @@ COMPANY_TEMPLATE = {
         ECompanyFields.STREET_2: "",  # Straße 2 (BT-36)
         ECompanyFields.PLZ: "",  # PLZ (BT-38)
         ECompanyFields.CITY: "",  # Ort (BT-37)
-        ECompanyFields.COUNTRY: "DE"  # Land (BT-40)
+        ECompanyFields.COUNTRY: COUNTRY_GERMANY  # Land (BT-40)
     },
     COMPANY_CONTACT_FIELD: {
         ECompanyFields.FIRST_NAME: "",  # Name (BT-41) first
@@ -127,22 +127,22 @@ COMPANY_TEMPLATE = {
         ECompanyFields.BANK_NAME: "",  # Name der Bank
         ECompanyFields.BANK_IBAN: "",  # IBAN (BT-84)
         ECompanyFields.BANK_BIC: "",  # BIC (BT-86)
-        ECompanyFields.BANK_OWNER: ""  # Kontoinhaber (BT-85)
+        ECompanyFields.ACCOUNT_HOLDER: ""  # Kontoinhaber (BT-85)
     },
     COMPANY_BOOKING_FIELD: {
         ECompanyFields.SMALL_BUSINESS_REGULATION: False,  # True: no UST; False: regular with UST
-        ECompanyFields.PROFIT_CALCULATION_CAPITAL: False,  # True: GUV; False: EUR
-        ECompanyFields.AGREED_COST: True,  # True: vereinbarte Entgelt; False: Vereinnahme Entgelt
+        ECompanyFields.PROFIT_CALCULATION_CAPITAL: False,  # True: GuV; False: EÜR
+        ECompanyFields.AGREED_COST: True,  # True: vereinbarte Entgelte (Soll); False: vereinnahmte Entgelte (Ist)
         ECompanyFields.TAX_RATES: DEFAULT_TAX_RATES  # list with typical tax rates. first used as default
     },
     COMPANY_DEFAULT_FIELD: {
         ECompanyFields.QUARTERLY_SALES_TAX: True,  # True: quarterly UST; False: monthly UST
         ECompanyFields.PAID: False,  # default paid status for receipt
-        ECompanyFields.BAR_PAID: False,  # default bar paid status for receipt
+        ECompanyFields.CASH_PAID: False,  # default cash paid status for receipt
         ECompanyFields.INCOME_GROUP: "",  # default income group
         ECompanyFields.EXPENDITURE_GROUP: "",  # default expenditure group
         ECompanyFields.GROUPS: [],  # receipt groups
-        ECompanyFields.INVOICE_NUMBER: "",  # invoice number
+        ECompanyFields.INVOICE_NUMBER: "",  # pattern for new invoice numbers
         ECompanyFields.PAYMENT_DAYS: 14,  # payment days
         ECompanyFields.PAYMENT_PURPOSE: "",  # payment purpose
         ECompanyFields.MAIL_SUBJECT: DEFAULT_MAIL_SUBJECT,  # mail subject
@@ -151,15 +151,13 @@ COMPANY_TEMPLATE = {
 }
 
 
-def validate_company(data: dict[str, Any]) -> list[str]:
+def validate_company(data: dict[str, Any]) -> list[Any]:
     """!
     @brief Validate company data against schema.
     @param data : company data to validate.
-    @return List of validation error messages.
+    @return List of validation errors.
     """
-    schemata_path = os.path.join(SCHEMATA_PATH, COMPANY_SCHEMA_FILE)
-    schemata = read_json_file(schemata_path)
-    _, errors = validate_data(data, schemata)
+    _, errors = validate_data(data, COMPANY_SCHEMA_FILE)
     return errors
 
 
@@ -173,18 +171,21 @@ def read_company(path: str) -> dict[str, Any] | None:
     return companies[0] if companies else None  # only one company data possible
 
 
-def add_company(path: str, add: bool, company: dict[Any, Any], company_id: str | None = None, rename: bool = False) -> None:
+def add_company(path: str, is_git_add_enabled: bool, company: dict[Any, Any], company_id: str | None = None, rename: bool = False) -> None:
     """!
-    @brief Add or update company data.
+    @brief Add or update company data. An existing file that is not readable is not overwritten, an OSError is raised instead.
     @param path : data directory path.
-    @param add : whether to git-add the exported file.
+    @param is_git_add_enabled : whether to git-add a new file.
     @param company : company data to export.
     @param company_id : unique company identifier.
-    @param rename : whether to rename the file based on company data.
+    @param rename : whether to rename the file to the default name company_data.json.
     """
+    company_file = os.path.join(path, COMPANY_FOLDER, f"{COMPANY_FILE_TITLE}{JSON_TYPE}")
+    if (company_id is None) and os.path.exists(company_file):
+        raise FileExistsError(errno.EEXIST, "Company data already exists", company_file)
     uid = set_general_json_data(company, COMPANY_TYPE, ECompanyFields.JSON_TYPE,
                                 ECompanyFields.JSON_VERSION, JSON_VERSION_COMPANY,
                                 ECompanyFields.ID, company_id)
     instance = fill_data(COMPANY_TEMPLATE, company)
     id_field = ECompanyFields.ID if (company_id is not None) else None
-    add_json(add, instance, COMPANY_JSON_FILE, uid, os.path.join(path, COMPANY_FOLDER), id_field=id_field, rename=rename)
+    add_json(is_git_add_enabled, instance, COMPANY_FILE_TITLE, uid, os.path.join(path, COMPANY_FOLDER), id_field=id_field, rename=rename)

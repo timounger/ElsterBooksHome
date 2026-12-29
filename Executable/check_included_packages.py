@@ -24,10 +24,6 @@ ALLOWED_THIRD_PARTY_PACKAGES = [
     "PyQt6",
     "darkdetect",
     "qdarktheme",
-    # pyqt charts
-    "smmap",
-    "referencing",
-    "rpds",
     # xl report
     "openpyxl",
     "et_xmlfile",
@@ -41,9 +37,12 @@ ALLOWED_THIRD_PARTY_PACKAGES = [
     # GIT
     "git",
     "gitdb",
+    "smmap",
     # JSON data
     "jsonschema",
     "jsonschema_specifications",
+    "referencing",
+    "rpds",
     # pdf import
     "fitz",
     # auto plz
@@ -118,9 +117,17 @@ ALLOWED_THIRD_PARTY_PACKAGES = [
     "xmlschema",
     # QR-Code
     "qrcode",
+    # transitive dependencies of mistralai / http stack (cannot be excluded)
+    "opentelemetry",
+    "dateutil",
+    "six",
+    "truststore",
+    "httpcore2",
+    "httpx2",
+    "jsonpath",
 ]
 
-RELATIVE_PATH = fr"build\{APP_NAME}\xref-{APP_NAME}.html"
+XREF_FILE_PATH = fr"build\{APP_NAME}\xref-{APP_NAME}.html"
 
 
 def check_included_packages() -> list[str]:
@@ -140,7 +147,7 @@ def check_included_packages() -> list[str]:
     regex_own_packs = re.compile(fr"{APP_NAME}\/.*")
 
     # read PyInstaller modulegraph cross reference HTML
-    with open(RELATIVE_PATH, mode="r", encoding="utf-8") as html_file:
+    with open(XREF_FILE_PATH, mode="r", encoding="utf-8") as html_file:
         soup = BeautifulSoup(html_file, "html.parser")
 
     # parse HTML

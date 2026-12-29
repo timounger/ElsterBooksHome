@@ -24,14 +24,12 @@ from svglib.svglib import svg2rlg
 
 from Source.Util.app_data import FONT_LIBERATION_SANS_REGULAR, FONT_LIBERATION_SANS_BOLD, \
     FONT_LIBERATION_SANS_ITALIC, FONT_LIBERATION_SANS_BOLD_ITALIC
-from Source.Model.data_handler import convert_to_de_amount
-from Source.Model.ZUGFeRD.drafthorse_invoice import set_valid_pdf_profile
+from Source.Model.data_handler import convert_to_de_amount, convert_to_rate
 
 MARGIN_PADDING = 6  # padding for data write with elements to write in alignment with canvas data
 INDENT = "&nbsp;"
+SVG_MAX_SCALE = 96 / 72  # svglib converts px to pt (1 px = 0.75 pt): undo this to draw 1 px as 1 pt
 TOTAL_TABLE_WIDTH = 480  # maximum table width: used to fill undefined table widths
-
-GHOSTSCRIPT_ENABLED = False
 
 
 def normalize_list(lst: list[Any] | None, length: int, default: Any) -> list[Any]:
@@ -51,7 +49,7 @@ def normalize_list(lst: list[Any] | None, length: int, default: Any) -> list[Any
     return lst
 
 
-def fill_table_width(lst: list[Any] | None, length: int, default: Any) -> list[int | None] | None:
+def fill_column_widths(lst: list[Any] | None, length: int, default: Any) -> list[int | None] | None:
     """!
     @brief Fill undefined column widths by distributing the remaining table width evenly.
     @param lst : list of column widths to fill.
@@ -86,6 +84,18 @@ def convert_to_table_amount(entry: Any) -> str:
     return "<br/>".join(f"{convert_to_de_amount(value)} €" for value in entries)
 
 
+def get_tax_rows(taxes: dict[str, dict[str, Any]]) -> list[list[str]]:
+    """!
+    @brief Get the rows of the sum table with the sales tax. Each tax rate has its own row.
+    @param taxes : tax breakdown of the invoice data.
+    @return rows with description and tax amount, sorted by tax rate.
+    """
+    tax_amounts: dict[float, float] = {}
+    for tax_data in taxes.values():
+        tax_amounts[tax_data["rate"]] = tax_amounts.get(tax_data["rate"], 0) + tax_data["vatAmount"]
+    return [[f"Zzgl. {convert_to_rate(rate)} USt.", convert_to_table_amount(tax_amount)] for rate, tax_amount in sorted(tax_amounts.items())]
+
+
 def scale_svg(path: str, max_width: float, max_height: float) -> Any:
     """!
     @brief Load and scale an SVG image to fit within maximum dimensions without upscaling.
@@ -98,14 +108,14 @@ def scale_svg(path: str, max_width: float, max_height: float) -> Any:
     drawing = svg2rlg(path)
     assert drawing is not None
     # scale
-    scale = min(max_width / drawing.width, max_height / drawing.height, 1)  # do not scale larger
+    scale = min(max_width / drawing.width, max_height / drawing.height, SVG_MAX_SCALE)  # do not scale larger
     drawing.width *= scale
     drawing.height *= scale
     drawing.scale(scale, scale)
     return drawing
 
 
-def scale_png(path: str, max_width: float, max_height: float) -> tuple[float, float]:
+def get_scaled_image_size(path: str | ImageReader, max_width: float, max_height: float) -> tuple[float, float]:
     """!
     @brief Calculate scaled dimensions for a raster image to fit within maximum dimensions without upscaling.
     @param path : image file path.
@@ -177,9 +187,10 @@ class PDFCreator:
             self.OBLIQUE_FONT = "Helvetica-Oblique"
             self.BOLD_OBLIQUE_FONT = "Helvetica-BoldOblique"
         styles = getSampleStyleSheet()
-        self.STYLE_NORMAL = ParagraphStyle(name="STYLE_NORMAL", parent=styles["Normal"], fontSize=9, leading=13, leftIndent=0, spaceBefore=0, spaceAfter=0)
+        self.STYLE_NORMAL = ParagraphStyle(name="STYLE_NORMAL", parent=styles["Normal"], fontName=self.NORMAL_FONT, fontSize=9, leading=13, leftIndent=0, spaceBefore=0, spaceAfter=0)
         self.STYLE_RIGHT = ParagraphStyle(name="STYLE_RIGHT", parent=self.STYLE_NORMAL, alignment=TA_RIGHT)
         self.STYLE_BOLD = ParagraphStyle(name="STYLE_BOLD", parent=self.STYLE_NORMAL, fontName=self.BOLD_FONT)
+        self.STYLE_RIGHT_BOLD = ParagraphStyle(name="STYLE_RIGHT_BOLD", parent=self.STYLE_NORMAL, fontName=self.BOLD_FONT, alignment=TA_RIGHT)
         self.STYLE_TITLE = ParagraphStyle(name="STYLE_TITLE", parent=self.STYLE_NORMAL, fontSize=20, leading=24, fontName=self.BOLD_FONT)
         self.STYLE_TABLE_TITLE = ParagraphStyle(name="STYLE_TABLE_TITLE", parent=self.STYLE_NORMAL, fontName=self.BOLD_FONT)
         self.STYLE_TABLE_TITLE_RIGHT = ParagraphStyle(name="STYLE_TABLE_TITLE_RIGHT", parent=self.STYLE_NORMAL, fontName=self.BOLD_FONT, alignment=TA_RIGHT)
@@ -215,19 +226,22 @@ class PDFCreator:
         """
         self.elements.append(Spacer(width, height))
 
-    def add_image(self, image: str | BytesIO) -> None:
+    def add_image(self, image: str | BytesIO, align: str = "LEFT", width: float | None = None, height: float | None = None) -> None:
         """!
-        @brief Add a left-aligned image element to the document.
+        @brief Add an aligned image element to the document.
         @param image : image source (file path or image object).
+        @param align : horizontal alignment (LEFT, CENTER, RIGHT).
+        @param width : image width in points (None = original size).
+        @param height : image height in points (None = original size).
         """
-        img = Image(image)
-        img.hAlign = "LEFT"
+        img = Image(image, width=width, height=height)
+        img.hAlign = align
         self.elements.append(img)
 
     def add_table(self, table_data: list[list[str]], column_widths: list[int | None] | None = None, right_aligns: list[bool] | None = None,
                   first_row_title: bool = True, small_height: bool = False) -> None:
         """!
-        @brief Add a styled table with optional title row highlighting and column alignment.
+        @brief Add a styled table with highlighted first or last row and column alignment. The cells of table_data are replaced by paragraphs.
         @param table_data : 2D list of cell values.
         @param column_widths : list of column widths in points (None entries are auto-filled).
         @param right_aligns : list of booleans for right-aligned columns.
@@ -237,16 +251,15 @@ class PDFCreator:
         if not table_data:
             return
         column_count = len(table_data[0])
-        column_widths = fill_table_width(column_widths, column_count, None)
+        column_widths = fill_column_widths(column_widths, column_count, None)
         right_aligns = normalize_list(right_aligns, column_count, False)
 
         if column_widths is None:
             column_widths = [None] * column_count
+        title_row_idx = 0 if first_row_title else (len(table_data) - 1)
         for row_idx, row in enumerate(table_data):
             for col_idx, cell in enumerate(row):
-                if first_row_title and (row_idx == 0):  # first row
-                    style = self.STYLE_TABLE_TITLE_RIGHT if right_aligns[col_idx] else self.STYLE_TABLE_TITLE
-                elif not first_row_title and (row_idx == (len(table_data) - 1)):  # last row
+                if row_idx == title_row_idx:
                     style = self.STYLE_TABLE_TITLE_RIGHT if right_aligns[col_idx] else self.STYLE_TABLE_TITLE
                 else:
                     style = self.STYLE_RIGHT if right_aligns[col_idx] else self.STYLE_NORMAL
@@ -296,7 +309,7 @@ class PDFCreator:
         y_hole_mark = self.PAGE_HEIGHT / 2
         canvas.line(line_start, y_hole_mark, line_start + line_length, y_hole_mark)
 
-    def add_page_number(self, canvas: Canvas) -> None:
+    def draw_page_number(self, canvas: Canvas) -> None:
         """!
         @brief Draw the page number at the bottom right of the current page.
         @param canvas : reportlab canvas object.
@@ -330,7 +343,7 @@ class PDFCreator:
         if self.fold_marks:
             self.draw_fold_marks(canvas)
         if self.add_page_numbers:
-            self.add_page_number(canvas)
+            self.draw_page_number(canvas)
 
     def on_later_pages(self, canvas: Canvas, doc: SimpleDocTemplate) -> None:
         """!
@@ -343,7 +356,7 @@ class PDFCreator:
         if self.fold_marks:
             self.draw_fold_marks(canvas)
         if self.add_page_numbers:
-            self.add_page_number(canvas)
+            self.draw_page_number(canvas)
 
     def create(self, on_first_page: Callable[..., object] | None = None, on_later_pages: Callable[..., object] | None = None) -> None:
         """!
@@ -360,6 +373,3 @@ class PDFCreator:
             temp_doc.build(temp_elements)
             self.total_pages = temp_doc.canv.getPageNumber() - 1
         self.doc.build(self.elements, onFirstPage=self.on_first_page, onLaterPages=self.on_later_pages)
-        if GHOSTSCRIPT_ENABLED:
-            # convert to valid PDF with ghostscript
-            set_valid_pdf_profile(self.file_name_pdf)

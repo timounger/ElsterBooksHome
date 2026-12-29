@@ -13,7 +13,7 @@ inputs:
   poetry-version:
     description: Poetry version to install (pinned).
     required: false
-    default: "2.4.1"
+    default: "2.5.1"
   groups:
     description: 'Dependency groups passed to setup.bat (e.g. "source,test"). Empty installs all groups.'
     required: false

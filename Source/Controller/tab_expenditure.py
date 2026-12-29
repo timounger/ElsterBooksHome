@@ -11,9 +11,9 @@ from typing import TYPE_CHECKING
 from Source.Util.app_data import KEY_EXPENDITURE_COLUMN
 from Source.Controller.dialog_receipt import EReceiptType
 from Source.Controller.tab_receipt_base import TabReceiptBase
-from Source.Controller.table_filter import RECEIPT_ROW_DESCRIPTION
-from Source.Model.expenditure import read_expenditure, EXPENDITURE_FILE_PATH, export_expenditure, delete_expenditure, clean_expenditure
-from Source.Model.expenditure import check_paid_expenditure
+from Source.Controller.table_filter import RECEIPT_COLUMN_NAMES
+from Source.Model.expenditure import read_expenditures, EXPENDITURE_ATTACHMENT_FOLDER, add_expenditure, delete_expenditure
+from Source.Model.expenditure import find_expenditure_payments
 if TYPE_CHECKING:
     from Source.Controller.main_window import MainWindow
 
@@ -28,26 +28,16 @@ class TabExpenditure(TabReceiptBase):
     """
 
     def __init__(self, ui: "MainWindow", tab_idx: int) -> None:
-        check_paid_func = check_paid_expenditure
+        find_payments_func = find_expenditure_payments
         super().__init__(ui, tab_idx,
                          title="Ausgaben",
-                         file_path=EXPENDITURE_FILE_PATH,
+                         attachment_folder=EXPENDITURE_ATTACHMENT_FOLDER,
                          column_setting_key=KEY_EXPENDITURE_COLUMN,
                          btn_1_name="Ausgabe erfassen",
                          receipt_type=EReceiptType.EXPENDITURE,
-                         read_func=read_expenditure,
-                         export_func=export_expenditure,
+                         read_func=read_expenditures,
+                         add_func=add_expenditure,
                          delete_func=delete_expenditure,
-                         clean_func=clean_expenditure,
-                         check_paid_func=check_paid_func,
+                         find_payments_func=find_payments_func,
                          date_right_align=False,
-                         table_filter_kwargs={"pre_sort_idx": RECEIPT_ROW_DESCRIPTION.index("Handelspartner")})
-        # Alias for backward compatibility with external references
-        self.ui_expenditure = self.table_filter
-
-    def new_expenditure(self, import_file: str | None = None) -> None:
-        """!
-        @brief Creates a new expenditure entry and optionally imports a file.
-        @param import_file : File path to import.
-        """
-        self._new_receipt(import_file)
+                         table_filter_kwargs={"pre_sort_idx": RECEIPT_COLUMN_NAMES.index("Handelspartner")})

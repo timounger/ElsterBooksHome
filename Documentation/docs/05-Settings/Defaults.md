@@ -3,12 +3,12 @@
 Mit den Standardwerten können bestimmte Felder in Belegen, Rechnungen und Buchungen automatisch mit vordefinierten Werten befüllt werden.  
 Dies erleichtert die Dateneingabe und sorgt für einheitliche Prozesse.
 
-- **UStVA-Periode:** Voreinstellung für den Abgabezeitraum der Umsatzsteuervoranmeldung (monatlich oder quartalsweise).
+- **UStVA-Periode:** Voreinstellung für den Abgabezeitraum der Umsatzsteuer-Voranmeldung (monatlich oder quartalsweise).
 - **Bezahlt:** Legt fest, ob der Status „bezahlt“ bei neuen Belegen standardmäßig aktiviert ist.
 - **Bar bezahlt:** Automatische Voreinstellung, ob ein neuer Beleg als Barzahlung gekennzeichnet wird.
-- **Standard Gruppe Einnahme:** Vordefinierte Kategorie für neue Einnahmebelege.
-- **Standard Gruppe Ausgabe:** Vordefinierte Kategorie für neue Ausgabenbelege.
-- **Liste aller Gruppen:** Auflistung aller üblichen Einnahme- und Ausgabenkategorien für eine schnellere Auswahl.
+- **Standardkategorie Einnahme:** Vordefinierte Kategorie für neue Einnahmebelege.
+- **Standardkategorie Ausgabe:** Vordefinierte Kategorie für neue Ausgabenbelege.
+- **Liste aller Kategorien:** Auflistung aller üblichen Einnahme- und Ausgabenkategorien für eine schnellere Auswahl.
 - **Rechnungsnummer:** Siehe detaillierte Beschreibung unten.
 - **Zahlungsziel:** Voreingestellte Anzahl an Tagen bis zur Fälligkeit einer Rechnung (z. B. 14, 30, 60 Tage).
 - **Verwendungszweck:** Verwendungszweck mit Rechnungsnummer als Platzhalter `{number}`.

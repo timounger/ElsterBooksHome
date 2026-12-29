@@ -5,4 +5,4 @@
 ********************************************************************************
 """
 
-from . import ust_import, ust_preregistration_import
+from . import ust_import, ust_va_import

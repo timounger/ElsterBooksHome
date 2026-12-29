@@ -3,10 +3,10 @@
 Sie können individuelle E-Mail-Vorlagen erstellen, die beim Versand automatisch verwendet werden.  
 Diese Vorlage wird genutzt, wenn Sie unter dem Tab **Kontakte** auf eine E-Mail doppelklicken.
 
-- **Mail Betreff:** Inhalt der Betreffzeile.  
+- **E-Mail-Betreff:** Inhalt der Betreffzeile.  
   *Beispiel Standardwert:* `Rechnung <Betreff>`  
 
-- **Mailvorlage:** Text der E-Mail, mit Platzhaltern im Format `[%tag_name%]`.  
+- **E-Mail-Vorlage:** Text der E-Mail, mit Platzhaltern im Format `[%tag_name%]`.  
   Beim Versand werden die Platzhalter automatisch durch die entsprechenden Daten ersetzt.  
 
 **Beispiel-Standardtext:**

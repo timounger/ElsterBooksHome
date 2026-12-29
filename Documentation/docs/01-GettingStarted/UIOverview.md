@@ -2,8 +2,8 @@
 
 ## Übersicht
 
-Der **Übersichtstab** zeigt Ihre Einnahmen und Ausgaben der letzten 12 Monate in übersichtlichen Diagrammen.  
-Darunter finden Sie den **aktuellen Gesamtfinanzstatus** aller Buchungen.
+Der **Übersichtstab** zeigt Einnahmen, Ausgaben und Gewinn mit Diagramm. Als **Zeitraum** wählen Sie die letzten 12 Monate, ein Jahr oder alle Jahre.  
+Zusätzlich sehen Sie offene und überfällige Beträge sowie Warnungen zu unvollständigen oder fehlerhaften Daten.
 
 ## Kontakte
 
@@ -14,7 +14,7 @@ Zudem können E-Mails an Ihre Kontakte versendet werden, inklusive frei konfigur
 ## Einnahmen
 
 Hier erfassen Sie sämtliche Belege und Buchungen für Ihre **Einnahmen**.  
-Zusätzlich können Sie direkt **Rechnungen erstellen** – wahlweise als PDF, Excel, X-Rechnung oder ZUGFeRD.
+Zusätzlich können Sie direkt **Rechnungen erstellen** – wahlweise als PDF, Excel, XRechnung oder ZUGFeRD.
 
 ## Ausgaben
 
@@ -31,5 +31,5 @@ Dazu zählen EÜR, UStVA, DATEV-Exporte und weitere Formate.
 
 ## Einstellungen
 
-Im **Einstellungen-Tab** können Sie Ihre **Unternehmensdaten** bearbeiten, das Firmenlogo hinterlegen und weitere Grundeinstellungen konfigurieren.  
+Im **Einstellungen-Tab** können Sie Ihre **persönlichen Daten** bearbeiten, das Firmenlogo hinterlegen und weitere Grundeinstellungen konfigurieren.  
 Darüber hinaus lassen sich Standardwerte für Kategorien, KI-Einstellungen und andere Voreinstellungen festlegen, um die Arbeit mit ElsterBooks zu optimieren.

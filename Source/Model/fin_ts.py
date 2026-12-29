@@ -8,23 +8,20 @@
 
 import os
 import logging
-import enum
 import csv
-from datetime import datetime
-from typing import TYPE_CHECKING, NamedTuple
+from datetime import date, datetime, timedelta
+from typing import TYPE_CHECKING, Any, NamedTuple
 from fints.utils import minimal_interactive_cli_bootstrap
 from fints.client import FinTS3PinTanClient, NeedTANResponse, Transaction
 from fints.camt_parser import camt053_to_dict
-from fints.exceptions import FinTSClientError, FinTSClientPINError, FinTSClientTemporaryAuthError, FinTSSCARequiredError, \
-    FinTSDialogError, FinTSDialogStateError, FinTSDialogOfflineError, FinTSDialogInitError, FinTSConnectionError, \
-    FinTSUnsupportedOperation, FinTSNoResponseError
+from fints.exceptions import FinTSError
 from fints.hhd.flicker import terminal_flicker_unix
 
 from PyQt6.QtWidgets import QMessageBox, QInputDialog, QPlainTextEdit
 
 from Source.Util.app_data import EXPORT_PATH, FINTS_INSTITUTE_FILE
 from Source.Util.openpyxl_util import XLSCreator, NUMBER_FORMAT_EUR, NUMBER_FORMAT_DATETIME, COLOR_RED
-from Source.Model.data_handler import DATE_FORMAT_JSON, delete_file
+from Source.Model.data_handler import CURRENCY_EURO, DATE_FORMAT_JSON, delete_file, get_file_error_text
 if TYPE_CHECKING:
     from Source.Controller.main_window import MainWindow
 
@@ -40,8 +37,14 @@ PRODUCT_VERSION = "3.0"
 
 TRANSACTIONS_CSV_FILE_PATH = os.path.join(EXPORT_PATH, "transactions.csv")
 TRANSACTIONS_XLS_FILE_PATH = os.path.join(EXPORT_PATH, "Transaktionen.xlsx")
-DATE_TRANSITION_FORMAT = "%Y-%m-%d"
+TRANSACTION_DATE_FORMAT = "%Y-%m-%d"
+DAYS_WITHOUT_TAN = 90  # banks may waive the TAN for this period, for older transactions it is always required
 COLOR_GREEN_DARK = "008000"
+
+ONE_STEP_TAN = "999"  # security function without a second factor
+SUPPORTED_TAN_PROCESS = "2"  # the only process supported by the FinTS library
+PUSH_TAN_WORDS = ("push", "decoupled")  # confirmed in the app of the bank
+IMAGE_TAN_WORDS = ("opt", "usb", "qr", "q1s", "ms1", "photo", "foto", "matrix")  # flicker code, picture or connected device
 
 
 class FinTSInstitute(NamedTuple):
@@ -52,6 +55,12 @@ class FinTSInstitute(NamedTuple):
     bic: str
     institute: str
     url: str
+
+
+class TransactionFileError(Exception):
+    """!
+    @brief The saved transactions are not readable. The message is shown to the user.
+    """
 
 
 class TransactionItem(NamedTuple):
@@ -66,17 +75,16 @@ class TransactionItem(NamedTuple):
     customer_reference: str
 
 
-class TanMechanisms(str, enum.Enum):
+def is_tan_mechanism_supported(tan_mechanism: Any) -> bool:
     """!
-    @brief TAN mechanism codes.
+    @brief Check if a TAN mechanism can be used with a text and an input field. A picture or a flicker code of the bank can not be shown.
+    @param tan_mechanism : TAN mechanism of the bank.
+    @return True if the TAN mechanism can be selected.
     """
-    SMART_TAN_PLUS_MANUELL = "962"  # Smart-TAN plus manuell
-    SMART_TAN_PLUS_OPTICAL = "972"  # Smart-TAN plus optisch / USB
-    SMART_TAN_PLUS_PHOTO = "982"  # Smart-TAN photo
-    SECURE_GO_PLUS = "946"  # SecureGo plus (Direktfreigabe)
-
-
-ALLOWED_TAN_MECHANISMS = [TanMechanisms.SMART_TAN_PLUS_MANUELL, TanMechanisms.SECURE_GO_PLUS]
+    description = " ".join(str(getattr(tan_mechanism, name, "") or "") for name in ("tech_id", "zka_id", "name")).lower()
+    is_push = any(word in description for word in PUSH_TAN_WORDS)
+    is_image_required = any(word in description for word in IMAGE_TAN_WORDS)
+    return (tan_mechanism.security_function != ONE_STEP_TAN) and (tan_mechanism.tan_process == SUPPORTED_TAN_PROCESS) and (is_push or not is_image_required)
 
 
 def get_fints_institutes() -> list[FinTSInstitute]:
@@ -98,22 +106,32 @@ def get_fints_institutes() -> list[FinTSInstitute]:
     return institutes
 
 
-def read_data_from_transaction_file(transaction_file: str = TRANSACTIONS_CSV_FILE_PATH) -> list[list[str]]:
+def read_transaction_file_rows(transaction_file: str = TRANSACTIONS_CSV_FILE_PATH) -> list[list[str]]:
     """!
     @brief Read data from transaction CSV file.
     @param transaction_file : path to transaction CSV file.
-    @return list of transaction row data.
+    @return rows of the file including the header row, empty if there is no file.
     """
-    transactions = []
+    rows = []
     if os.path.exists(transaction_file):
         with open(transaction_file, mode="r", encoding="utf-8", newline="") as csv_file:
             reader = csv.reader(csv_file, delimiter=";", quotechar='"')
             for row in reader:
-                transactions.append(row)
-    return transactions
+                rows.append(row)
+    return rows
 
 
-def create_transaction_file(transactions: list[list[str]]) -> None:
+def get_retrieval_time() -> datetime | None:
+    """!
+    @brief Get the time of the last successful transaction retrieval.
+    @return time of the transaction file, None if there is no file.
+    """
+    if os.path.exists(TRANSACTIONS_CSV_FILE_PATH):
+        return datetime.fromtimestamp(os.path.getmtime(TRANSACTIONS_CSV_FILE_PATH))
+    return None
+
+
+def create_transaction_file(transactions: list[list[Any]]) -> None:
     """!
     @brief Create transaction CSV file.
     @param transactions : list of transaction row data.
@@ -155,19 +173,75 @@ def create_transaction_xls_file(transactions: list[TransactionItem]) -> None:
         xls_creator.set_cell(worksheet, row, 4, str(transaction.purpose))
         xls_creator.set_cell(worksheet, row, 5, str(transaction.text))
         xls_creator.set_cell(worksheet, row, 6, str(transaction.customer_reference))
-    xls_creator.set_table(worksheet, max_col=len(header), max_row=len(transactions) + 1, min_col=1, min_row=1)
+    # Excel requires at least one row below the header
+    xls_creator.set_table(worksheet, max_col=len(header), max_row=max(len(transactions), 1) + 1, min_col=1, min_row=1)
     xls_creator.save(TRANSACTIONS_XLS_FILE_PATH)
 
 
-def delete_transaction_files() -> None:
+def get_transaction_rows(response: Any) -> list[list[Any]]:
+    """!
+    @brief Convert the answer of the bank to the rows of the transaction file.
+    @param response : booked and pending XML data if a TAN was required, otherwise a list of transactions. Banks with MT940 format always send a list.
+    @return list of transaction row data.
+    """
+    if isinstance(response, tuple):
+        booked_streams, _pending_streams = response
+        transactions = [Transaction(entry) for stream in booked_streams for entry in camt053_to_dict(stream)]
+    else:
+        transactions = list(response)
+    rows = []
+    for transaction in transactions:
+        data = transaction.data
+        amount_entry = data.get("amount")
+        rows.append([
+            data.get("date"),
+            amount_entry.amount if amount_entry else None,
+            data.get("purpose"),
+            data.get("text") or data.get("posting_text"),  # posting_text for MT940
+            data.get("applicant_name"),
+            data.get("customer_reference")
+        ])
+    return rows
+
+
+def get_fints_error_text(error: Exception) -> str:
+    """!
+    @brief Get an understandable text for an error of the bank connection.
+    @param error : error of the FinTS client.
+    @return error text.
+    """
+    err_msg = str(error)
+    sentence = err_msg if err_msg.endswith((".", "!", "?")) else f"{err_msg}."
+    match err_msg:
+        case "Couldn't establish dialog with bank, Authentication data wrong?":
+            text = "Die Anmeldung bei der Bank ist nicht möglich. Bitte FinTS-URL, Benutzername (Alias) und PIN prüfen."
+        case "Bad status code 404":
+            text = "Die FinTS-URL ist falsch."
+        case "Error during dialog initialization, PIN wrong?":
+            text = "Die Zugangsdaten sind falsch. Bitte Benutzername (Alias) und PIN prüfen."
+        case "Could not find system_id":
+            text = "Die Bankleitzahl ist falsch."  # or product ID not valid
+        case _:
+            if err_msg.startswith("Could not connect to FinTS endpoint"):
+                text = "Keine Verbindung zur Bank. Bitte Internetverbindung und FinTS-URL prüfen."
+            elif err_msg.startswith("Error during dialog initialization, could not fetch BPD"):
+                text = "Bankleitzahl und FinTS-URL passen nicht zusammen."
+            elif isinstance(error, (FinTSError, ValueError)):
+                text = f"FinTS-Fehler: {sentence}"
+            else:
+                text = f"Unbekannter Fehler: {sentence}"
+    return text
+
+
+def delete_transaction_files() -> list[str]:
     """!
     @brief Delete transaction CSV and XLS files.
+    @return names of the files that could not be deleted, e.g. because they are still open.
     """
-    delete_file(TRANSACTIONS_CSV_FILE_PATH)
-    delete_file(TRANSACTIONS_XLS_FILE_PATH)
+    return [os.path.basename(file_path) for file_path in (TRANSACTIONS_CSV_FILE_PATH, TRANSACTIONS_XLS_FILE_PATH) if not delete_file(file_path)]
 
 
-class FinTs:
+class FinTSClient:
     """!
     @brief FinTS client for retrieving bank transaction data.
     @param ui : main window instance.
@@ -186,53 +260,68 @@ class FinTs:
         self.tan_mechanism = ""
         self.client: FinTS3PinTanClient | None = None
 
-    def get_transactions(self) -> list[TransactionItem]:
+    def read_saved_transactions(self) -> list[TransactionItem]:
         """!
-        @brief Parse transactions from CSV file and create XLS export.
+        @brief Parse transactions from CSV file. A TransactionFileError is raised if the file is not readable, e.g. because it has been saved with Excel.
         @return list of parsed transaction items.
         """
         transactions = []
-        raw_data = read_data_from_transaction_file()
-        for row in raw_data[1:]:  # skip header
-            amount = float(row[1].replace("EUR", "").strip())
-            transaction = TransactionItem(datetime.strptime(row[0], DATE_TRANSITION_FORMAT), amount,
-                                          row[2], row[3], row[4], row[5])
-            transactions.append(transaction)
         try:
-            create_transaction_xls_file(transactions)
-        except PermissionError:
-            self.ui.set_status("Transaktionen Datei konnte nicht erstellt werden", highlight=True)
+            raw_data = read_transaction_file_rows()
+            for row in raw_data[1:]:  # skip header
+                amount_text = row[1].replace(CURRENCY_EURO, "").strip()
+                if not (row[0] and amount_text):
+                    log.warning("Transaction without date or amount skipped")
+                    continue
+                amount = float(amount_text)
+                transaction = TransactionItem(datetime.strptime(row[0], TRANSACTION_DATE_FORMAT), amount,
+                                              row[2], row[3], row[4], row[5])
+                transactions.append(transaction)
+        except (OSError, ValueError, IndexError, csv.Error) as e:  # ValueError: other format of numbers, dates or characters
+            log.warning("Transaction file not readable: %s", e)
+            raise TransactionFileError("Die Datei mit den Transaktionen ist nicht lesbar. Bitte Transaktionen neu abrufen.") from e
         return transactions
 
-    def ask_for_tan(self, client: FinTS3PinTanClient, response: NeedTANResponse) -> tuple[list[object], list[object]]:
+    def ask_for_tan(self, client: FinTS3PinTanClient, response: NeedTANResponse) -> Any | None:
         """!
-        @brief Prompt user for TAN input and send it to the bank.
+        @brief Prompt user for TAN input and send it to the bank. Ask again as long as the bank requires a confirmation.
         @param client : FinTS client instance.
         @param response : TAN response from the bank.
-        @return result of sending the TAN.
+        @return answer of the bank after the TAN was accepted, None if the user canceled.
         """
-        self.pte_output.setPlainText(response.challenge)
-        if getattr(response, 'challenge_hhduc', None):
-            if GUI_INPUT:
-                pass  # self.pte_output.setPlainText(response.challenge_hhduc)  # TODO in GUI not work
+        result: Any = response
+        hint = ""
+        while isinstance(result, NeedTANResponse):
+            self.pte_output.setPlainText(result.challenge)
+            if getattr(result, "challenge_hhduc", None):
+                if GUI_INPUT:
+                    pass  # self.pte_output.setPlainText(result.challenge_hhduc)  # TODO in GUI not work
+                else:
+                    try:
+                        terminal_flicker_unix(result.challenge_hhduc)
+                    except KeyboardInterrupt:
+                        pass
+            if result.decoupled:
+                tan = ""  # not required, confirmed in the app
+                if GUI_INPUT:
+                    choice = QMessageBox.information(self.ui, "Fortfahren", f"{hint}Bitte klicken Sie OK, nachdem Sie die Transaktion bestätigt haben.",
+                                                     QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel)
+                    is_confirmed = choice == QMessageBox.StandardButton.Ok
+                else:
+                    input("Please press enter after confirming the transaction in your app:")
+                    is_confirmed = True
+                hint = "Die Bestätigung ist noch nicht bei der Bank angekommen.\n"
             else:
-                try:
-                    terminal_flicker_unix(response.challenge_hhduc)
-                except KeyboardInterrupt:
-                    pass
-        if response.decoupled:
-            if GUI_INPUT:
-                QMessageBox.information(self.ui, "Fortfahren", "Bitte klicke OK, nachdem Sie die Transaktion bestätigt haben.")
-                tan = None
-            else:
-                tan = input('Please press enter after confirming the transaction in your app:')
-        else:
-            if GUI_INPUT:
-                text, _ok = QInputDialog.getText(self.ui, "TAN Verfahren", "Bitte geben Sie die TAN ein.")
-                tan = text
-            else:
-                tan = input('Please enter TAN:')
-        result: tuple[list[object], list[object]] = client.send_tan(response, tan)
+                if GUI_INPUT:
+                    tan, is_confirmed = QInputDialog.getText(self.ui, "TAN-Verfahren", "Bitte geben Sie die TAN ein.")
+                else:
+                    tan = input("Please enter TAN:")
+                    is_confirmed = True
+                tan = tan.strip()
+                is_confirmed = is_confirmed and bool(tan)  # an empty TAN counts as failed attempt
+            if not is_confirmed:
+                return None
+            result = client.send_tan(result, tan)
         return result
 
     def connect_client(self) -> tuple[bool, str]:
@@ -240,13 +329,12 @@ class FinTs:
         @brief Connect to FinTS bank server.
         @return success status and status text.
         """
-        success = False
-        success_text = "Fehler"
+        is_successful = False
         # load existing client states
         client_data = None
         if WRITE_SESSION_DATA:
             if os.path.exists(DATAFILE):
-                with open(DATAFILE, "rb") as f:
+                with open(DATAFILE, mode="rb") as f:
                     client_data = f.read()
         try:
             self.client = FinTS3PinTanClient(
@@ -264,30 +352,13 @@ class FinTs:
 
             self.client.get_sepa_accounts()  # call account data to check connection
 
-        except (FinTSClientError, FinTSClientPINError, FinTSClientTemporaryAuthError,
-                FinTSSCARequiredError, FinTSDialogError, FinTSDialogStateError,
-                FinTSDialogOfflineError, FinTSDialogInitError, FinTSConnectionError,
-                FinTSUnsupportedOperation, FinTSNoResponseError, ValueError) as e:
-            err_msg = str(e)
-            match err_msg:
-                case "Couldn't establish dialog with bank, Authentication data wrong?":
-                    success_text = "FinTS Adresse kann nicht erreicht werden."
-                case "Bad status code 404":
-                    success_text = "FinTS falsch"
-                case "Error during dialog initialization, PIN wrong?":
-                    success_text = "Falsche Nutzerdaten (Alias oder PW)"
-                case "Could not find system_id":
-                    success_text = "Falsche BLZ"  # or product ID not valid
-                case _:
-                    success_text = f"FinTS Fehler: {err_msg}"
         except Exception as e:
-            err_msg = str(e)
-            success_text = f"Unbekannter Fehler: {err_msg}"
+            status_text = get_fints_error_text(e)
         else:
-            success_text = "Erfolgreich verbunden"
-            success = True
+            status_text = "Erfolgreich verbunden"
+            is_successful = True
 
-        return success, success_text
+        return is_successful, status_text
 
     def get_accounts(self) -> dict[str, str]:
         """!
@@ -305,71 +376,62 @@ class FinTs:
                 account_map[f"{iban} {product_name}"] = iban
         return account_map
 
-    def get_tan_mechanism(self) -> dict[str, str]:
+    def get_tan_mechanisms(self) -> dict[str, str]:
         """!
-        @brief Get available TAN mechanisms.
+        @brief Get the TAN mechanisms of the bank that are supported by the application.
         @return mapping of security function code to display name.
         """
         mechanism_map = {}
         assert self.client is not None
         with self.client:
             tan_mechanisms = self.client.get_tan_mechanisms()
-            for _tan_code, tan_mechanism in tan_mechanisms.items():
-                if tan_mechanism.security_function in ALLOWED_TAN_MECHANISMS:
+            for tan_mechanism in tan_mechanisms.values():
+                if is_tan_mechanism_supported(tan_mechanism):
                     mechanism_map[tan_mechanism.security_function] = f"{tan_mechanism.security_function} {tan_mechanism.name}"
         return mechanism_map
 
-    def get_and_create_transaction(self) -> tuple[bool, str]:
+    def fetch_and_save_transactions(self, days: int | None = None) -> tuple[bool, str]:
         """!
         @brief Retrieve transactions from bank and save to CSV file.
+        @param days : number of days to retrieve including today, None for all available transactions.
         @return success status and status text.
         """
-        success = False
-        success_text = "Unbekannt"
+        is_successful = False
         assert self.client is not None
-        if self.tan_mechanism:
-            self.client.set_tan_mechanism(self.tan_mechanism)
+        start_date = date.today() - timedelta(days=days - 1) if days is not None else None
+        try:
+            if self.tan_mechanism:
+                self.client.set_tan_mechanism(self.tan_mechanism)
 
-        with self.client:
-            accounts = self.client.get_sepa_accounts()
-
-            select_account = None
-            for account in accounts:
-                if account.iban == self.iban:
-                    select_account = account
-                    break
-
-            if select_account is not None:
-                response = self.client.get_transactions(select_account)
-                if isinstance(response, NeedTANResponse):
-                    booked_streams, _pending_streams = self.ask_for_tan(self.client, response)
+            with self.client:
+                selected_account = next((account for account in self.client.get_sepa_accounts() if account.iban == self.iban), None)
+                if selected_account is None:
+                    status_text = "Das Konto wurde nicht gefunden."
                 else:
-                    booked_streams = response
-                    log.warning("Keine TAN Eingabe erforderlich")
+                    response = self.client.get_transactions(selected_account, start_date=start_date)
+                    if isinstance(response, NeedTANResponse):
+                        response = self.ask_for_tan(self.client, response)
+                    else:
+                        log.debug("No TAN required")
 
-                transactions = []
-                for s in booked_streams:
-                    for t in camt053_to_dict(s):
-                        data = Transaction(t).data
-                        amount_entry = data.get("amount")
-                        transactions.append([
-                            data.get("date"),
-                            amount_entry.amount if amount_entry else None,
-                            data.get("purpose"),
-                            data.get("text"),
-                            data.get("applicant_name"),
-                            data.get("customer_reference")
-                        ])
+                    if response is None:
+                        status_text = "TAN-Eingabe abgebrochen. Es wurden keine Transaktionen abgerufen."
+                    else:
+                        transactions = get_transaction_rows(response)
+                        create_transaction_file(transactions)
+                        is_successful = True
+                        status_text = f"Es wurden {len(transactions)} Transaktionen für das Konto {selected_account.iban} gefunden."
 
-                create_transaction_file(transactions)
-
-                if WRITE_SESSION_DATA:
-                    client_blob = self.client.deconstruct(including_private=True)
-                    with open(DATAFILE, "wb") as f:
-                        f.write(client_blob)
-
-                success = True
-                success_text = f"Es wurden {len(transactions)} Transaktionen für das Konto {select_account.iban} gefunden."
-            else:
-                success_text = "Account nicht gefunden"
-        return success, success_text
+                        if WRITE_SESSION_DATA:
+                            client_blob = self.client.deconstruct(including_private=True)
+                            with open(DATAFILE, mode="wb") as f:
+                                f.write(client_blob)
+        except OSError as e:  # connection errors are reported as FinTSError
+            is_successful = False
+            status_text = f"Transaktionen konnten nicht gespeichert werden: {get_file_error_text(e)}"
+        except Exception as e:
+            log.error("Transactions not received: %s", e)
+            self.client = None  # the session with the bank is not usable anymore
+            is_successful = False
+            status_text = f"{get_fints_error_text(e)} Bitte neu verbinden."
+        return is_successful, status_text

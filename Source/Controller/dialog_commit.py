@@ -9,11 +9,11 @@ import os
 import logging
 from typing import TYPE_CHECKING, Any
 
-from PyQt6.QtWidgets import QDialog
 from PyQt6.QtCore import Qt
 
 from Source.Util.app_data import thread_dialog
-from Source.Model.data_handler import tortoise_git_check_for_mod, TORTOISE_GIT_EXE
+from Source.Model.data_handler import open_tortoise_git_changes, TORTOISE_GIT_EXE
+from Source.Controller.input_dialog import WindowSizeDialog
 from Source.Views.dialogs.dialog_commit_ui import Ui_CommitDialog
 if TYPE_CHECKING:
     from Source.Controller.main_window import MainWindow
@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-class CommitDialog(QDialog, Ui_CommitDialog):
+class CommitDialog(WindowSizeDialog, Ui_CommitDialog):
     """!
     @brief Dialog for reviewing changes and creating a Git commit.
     @param ui : main window.
@@ -34,7 +34,7 @@ class CommitDialog(QDialog, Ui_CommitDialog):
         self.setWindowFlags(Qt.WindowType.Window)  # set all window buttons (e.g max window size)
         self.ui = ui
         self.changes = changes
-        self.is_commit = False
+        self.is_confirmed = False
         self.commit_message = ""
         thread_dialog(self)
 
@@ -44,8 +44,8 @@ class CommitDialog(QDialog, Ui_CommitDialog):
         """
         log.debug("Starting Commit dialog")
 
-        self.ui.model.monitor.apply_dialog_theme(self)
-        self.setWindowTitle("GIT Commit")
+        self.ui.model.theme_manager.apply_dialog_theme(self)
+        self.setWindowTitle("Git-Commit")
 
         self.pte_changes.setPlainText(self.changes)
         self.pte_changes.setReadOnly(True)
@@ -60,7 +60,6 @@ class CommitDialog(QDialog, Ui_CommitDialog):
         else:
             self.btn_diff.hide()
 
-        self.show()
         self.exec()
 
     def yes_clicked(self) -> None:
@@ -70,14 +69,14 @@ class CommitDialog(QDialog, Ui_CommitDialog):
         commit_message = self.pte_commit_text.toPlainText()
         if commit_message.strip():
             self.commit_message = commit_message
-            self.is_commit = True
+            self.is_confirmed = True
             self.close()
         else:
             self.pte_commit_text.setStyleSheet("border: 2px solid red;")
-            self.ui.set_status("Keine Commit Message vorhanden.", highlight=True)
+            self.show_error("Kein Commit-Text vorhanden.")
 
     def diff_clicked(self) -> None:
         """!
-        @brief Open TortoiseGit diff viewer for the pending changes.
+        @brief Open the TortoiseGit dialog that shows the changed files.
         """
-        tortoise_git_check_for_mod()
+        open_tortoise_git_changes()

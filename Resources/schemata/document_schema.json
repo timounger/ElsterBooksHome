@@ -28,6 +28,10 @@
       "pattern": "^[0-9]{2}.[0-9]{2}.[0-9]{4}$",
       "description": "Dokumentendatum"
     },
+    "comment": {
+      "type": "string",
+      "description": "Kommentare"
+    },
     "attachment": {
       "type": "string",
       "description": "Dateiname des Anhangs"

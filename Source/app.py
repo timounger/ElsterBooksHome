@@ -12,13 +12,13 @@ import time
 import logging
 
 from PyQt6.QtGui import QIcon  # pylint: disable=wrong-import-position
-from PyQt6.QtWidgets import QApplication  # pylint: disable=wrong-import-position
-from PyQt6.QtCore import QSharedMemory, QTimer  # pylint: disable=wrong-import-position
+from PyQt6.QtWidgets import QApplication, QMessageBox  # pylint: disable=wrong-import-position
+from PyQt6.QtCore import QLoggingCategory, QSharedMemory, QTimer  # pylint: disable=wrong-import-position
 
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
-from Source.version import APP_NAME, __version__  # pylint: disable=wrong-import-position
+from Source.version import APP_NAME, __version__, is_running_as_exe  # pylint: disable=wrong-import-position
 from Source.Util.app_data import DEFAULT_LOG_LEVEL, ICON_APP  # pylint: disable=wrong-import-position
-from Source.Util.app_err_handler import UncaughtHook  # pylint: disable=wrong-import-position
+from Source.Util.app_err_handler import UncaughtExceptionHook  # pylint: disable=wrong-import-position
 from Source.Util.app_log import LogConfig  # pylint: disable=wrong-import-position
 from Source.Controller.main_window import MainWindow  # pylint: disable=wrong-import-position
 from Source.Controller.splash_screen import create_splash_screen, MIN_SPLASH_SCREEN_TIME  # pylint: disable=wrong-import-position
@@ -38,14 +38,15 @@ def start_application() -> QApplication:
     log.debug("Starting application")
     log.debug("Running from %s", os.getcwd())
 
-    # Set custom Windows app user model ID (taskbar icon)
-    try:
-        from ctypes import windll  # only exists on windows. # pylint: disable=import-outside-toplevel
-        app_id = f"{APP_NAME}.{__version__}"
-        log.debug("Setting explicit app user model ID: %s", app_id)
-        windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
-    except ImportError:
-        log.debug("Windows-specific app user model ID not set")
+    # Taskbar icon when run from Python; must stay unset in the exe or Windows duplicates the pinned icon.
+    if not is_running_as_exe():
+        try:
+            from ctypes import windll  # only exists on windows. # pylint: disable=import-outside-toplevel
+            app_id = f"{APP_NAME}.{__version__}"
+            log.debug("Setting explicit app user model ID: %s", app_id)
+            windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
+        except ImportError:
+            log.debug("Windows-specific app user model ID not set")
 
     # Initialize QApplication
     app = QApplication(sys.argv)
@@ -58,7 +59,7 @@ def start_application() -> QApplication:
     app.processEvents()
 
     # Exception handler and main window
-    qt_exception_hook = UncaughtHook()
+    qt_exception_hook = UncaughtExceptionHook()
     window = MainWindow(qt_exception_hook, log_config)
     window.setWindowIcon(QIcon(ICON_APP))  # set icon again if not set before
     qt_exception_hook.set_main_window_controller(window)
@@ -80,10 +81,14 @@ def start_application() -> QApplication:
 
 
 if __name__ == "__main__":
+    QLoggingCategory.setFilterRules("qt.gui.icc.warning=false")  # Qt can not read the name of some monitor color profiles, this has no effect
     # Prevent multiple instance
     shared_memory = QSharedMemory(APP_NAME)  # need to use as global variable
     if not shared_memory.create(1):
-        sys.exit("Another instance is already running")
+        app_instance = QApplication(sys.argv)
+        app_instance.setWindowIcon(QIcon(ICON_APP))
+        QMessageBox.information(None, APP_NAME, f"{APP_NAME} läuft bereits.")
+        sys.exit(1)
 
     app_instance = start_application()
     sys.exit(app_instance.exec())

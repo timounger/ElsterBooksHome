@@ -10,26 +10,41 @@ import logging
 from typing import Any
 from datetime import datetime
 from decimal import Decimal
+from lxml import etree
 from drafthorse.models.document import Document
-import fitz  # PyMuPDF
+import pymupdf  # PyMuPDF
 
 from PyQt6.QtCore import QDate, Qt
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QAbstractSpinBox, QComboBox, QDateEdit, QSpinBox, QDoubleSpinBox, \
     QPlainTextEdit, QLineEdit, QLabel
 
-from Source.Model.data_handler import convert_to_de_date, DATE_FORMAT_XML, EReceiptFields, fill_data, RECEIPT_TEMPLATE, XML_TYPE
+from Source.Worker.vat_validation import normalize_vat_id
+from Source.Model.company import ECompanyFields
+from Source.Model.data_handler import CURRENCY_EURO, get_pdf_error, get_price_decimals, normalize_text, \
+    convert_to_de_amount, convert_to_de_date, DATE_FORMAT_XML, EReceiptFields, fill_data, RECEIPT_TEMPLATE, XML_TYPE
 from Source.Model.ZUGFeRD.drafthorse_data import INVOICE_TYPE, CURRENCY, COUNTRY_CODE, PAYMENT_METHOD, \
     VAT_CODE, UNIT, ALLOWANCE_REASON_CODE, EXEMPTION_REASON_CODE, CHARGE_REASON_CODE
-from Source.Model.ZUGFeRD.drafthorse_convert import convert_facturx_to_json
+from Source.Model.ZUGFeRD.ubl_convert import convert_invoice_to_json, convert_ubl_to_json, is_ubl_invoice
 from Source.Views.widgets.invoice_item_data_ui import Ui_InvoiceItemData
 from Source.Views.widgets.invoice_item_discounts_data_ui import Ui_InvoiceItemDiscountsData
-from Source.Views.widgets.invoice_item_surcharges_data_ui import Ui_InvoiceItemSurchargeData
+from Source.Views.widgets.invoice_item_surcharges_data_ui import Ui_InvoiceItemSurchargesData
 from Source.Views.widgets.invoice_discounts_data_ui import Ui_InvoiceDiscountsData
 from Source.Views.widgets.invoice_surcharges_data_ui import Ui_InvoiceSurchargesData
 from Source.Views.widgets.invoice_tax_data_ui import Ui_InvoiceTaxData
 from Source.Views.widgets.invoice_data_ui import Ui_InvoiceData
 
 log = logging.getLogger(__name__)
+
+CREDIT_NOTE_TYPES = ("81", "83", "261", "262", "296", "308", "381", "396", "420", "458", "532")  # credit notes of EN16931 (BT-3)
+
+MAX_DESCRIPTION_LENGTH = 100  # of the first item
+
+MIN_NOTE_HEIGHT = 100  # of the invoice note in pixels
+MAX_NOTE_HEIGHT = 250
+NOTE_LINE_HEIGHT = 50
+
+SPIN_BOX_NO_BUTTONS_STYLE = "QAbstractSpinBox::up-button, QAbstractSpinBox::down-button { subcontrol-position: none; width: 0px; }"
+COMBO_BOX_READ_ONLY_STYLE = "QComboBox::drop-down { border: 0px; } QComboBox::down-arrow { image: none; width: 0px; }"
 
 ###########################
 ##    Set Widget Utils   ##
@@ -85,16 +100,6 @@ def set_combo_box_read_only(widget: QComboBox, entry: str, items_map: dict[str, 
     line_edit = widget.lineEdit()
     if line_edit:
         line_edit.setReadOnly(True)  # do not open combo box if click on text
-    COMBO_BOX_READ_ONLY_STYLE = \
-        """
-        QComboBox::drop-down {
-            border: 0px;
-        }
-        QComboBox::down-arrow {
-            image: none;
-            width: 0px;
-        }
-        """
     widget.setStyleSheet(COMBO_BOX_READ_ONLY_STYLE)  # set stylesheet without dropdown button
     widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # disable mouse focus
     widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)  # disable mouse focus
@@ -103,7 +108,7 @@ def set_combo_box_read_only(widget: QComboBox, entry: str, items_map: dict[str, 
 def parse_date_string_to_qdate(date_string: str) -> QDate:
     """!
     @brief Parse date string in DATE_FORMAT_XML format to QDate.
-    @param date_string : date string in XML format (e.g. "20240115").
+    @param date_string : date string in DATE_FORMAT_XML format (e.g. "2024-01-15").
     @return parsed QDate object.
     """
     dt = datetime.strptime(str(date_string), DATE_FORMAT_XML)
@@ -120,6 +125,20 @@ def set_date_optional(widget: QDateEdit, date_string: str | None) -> None:
         widget.setDate(parse_date_string_to_qdate(date_string))
 
 
+def hide_spin_box_buttons(widget: QAbstractSpinBox) -> None:
+    """!
+    @brief Hide the up and down buttons of a spin box and keep its content visible.
+    @details Qt 6.12 shrinks the edit field of a style sheet driven QAbstractSpinBox to one pixel as soon as
+             ButtonSymbols.NoButtons is set, so the value is no longer readable. Dropping the sub control
+             position of the hidden buttons gives the edit field its width back. The style sheet has to be set
+             on the widget itself: a sheet on the surrounding dialog is evaluated before the button symbols are
+             changed and therefore has no effect.
+    @param widget : spin box, double spin box or date edit to modify.
+    """
+    widget.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+    widget.setStyleSheet(SPIN_BOX_NO_BUTTONS_STYLE)
+
+
 def set_date_read_only(widget: QDateEdit, date_string: str) -> None:
     """!
     @brief Set date widget as read-only without focus.
@@ -128,14 +147,14 @@ def set_date_read_only(widget: QDateEdit, date_string: str) -> None:
     """
     widget.setDate(parse_date_string_to_qdate(date_string))
     widget.setReadOnly(True)
-    widget.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+    hide_spin_box_buttons(widget)
     widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # disable mouse focus
     widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)  # disable mouse focus
 
 
 def set_spin_box_read_only(widget: QSpinBox | QDoubleSpinBox, value: int | float, max_decimals: int | None = None) -> None:
     """!
-    @brief Set spin box as read-only without focus.
+    @brief Set spin box as read-only without focus. Negative values are possible, e.g. in a credit note.
     @param widget : spin box widget to set read-only.
     @param value : numeric value to display.
     @param max_decimals : maximum decimal places for QDoubleSpinBox display.
@@ -152,11 +171,13 @@ def set_spin_box_read_only(widget: QSpinBox | QDoubleSpinBox, value: int | float
         else:
             raise TypeError("Widget is not QDoubleSpinBox to set Decimals")
     if isinstance(widget, QSpinBox):
+        widget.setMinimum(min(widget.minimum(), int(value)))  # otherwise a smaller value would be replaced by the minimum
         widget.setValue(int(value))
     else:
+        widget.setMinimum(min(widget.minimum(), value))
         widget.setValue(value)
     widget.setReadOnly(True)
-    widget.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+    hide_spin_box_buttons(widget)
     widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # disable mouse focus
     widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)  # disable mouse focus
 
@@ -185,13 +206,13 @@ def set_plain_text_read_only(widget: QPlainTextEdit, value: str) -> None:
 
 
 def set_optional_entry(widget: QLineEdit | QPlainTextEdit | QSpinBox | QDoubleSpinBox | QDateEdit,
-                       value: str,
-                       other_widget: QLabel | list[QLabel] | None = None) -> None:
+                       value: Any,
+                       labels: QLabel | list[QLabel] | None = None) -> None:
     """!
     @brief Set widget value as read-only, or hide widget and associated labels if value is empty.
     @param widget : input widget to set or hide.
-    @param value : value to display (empty string hides the widget).
-    @param other_widget : associated label(s) to hide when value is empty.
+    @param value : value to display. An empty string, None or 0 hides the widget.
+    @param labels : associated label(s) to hide when value is empty.
     """
     if value:
         if isinstance(widget, QDateEdit):
@@ -208,171 +229,246 @@ def set_optional_entry(widget: QLineEdit | QPlainTextEdit | QSpinBox | QDoubleSp
             raise TypeError(f"Invalid Optional widget '{type(widget)}'")
     else:
         widget.hide()
-        if other_widget is not None:
-            if isinstance(other_widget, list):
-                for other_widget_item in other_widget:
-                    other_widget_item.hide()
+        if labels is not None:
+            if isinstance(labels, list):
+                for label in labels:
+                    label.hide()
             else:
-                other_widget.hide()
+                labels.hide()
 
 
 ###########################
 ##   Drafthorse Import   ##
 ###########################
 
+def is_invoice_xml(xml_content: bytes | None) -> bool:
+    """!
+    @brief Check if content is a readable ZUGFeRD/XRechnung invoice. Other attachments of a PDF and damaged files are rejected.
+    @param xml_content : content to check.
+    @return True if content is a valid invoice XML.
+    """
+    if not xml_content:
+        return False
+    try:
+        if is_ubl_invoice(xml_content):
+            convert_ubl_to_json(xml_content)
+        else:
+            Document.parse(xml_content)
+    except (TypeError, ValueError, ArithmeticError, etree.LxmlError, SyntaxError) as e:
+        log.debug("Content is not an e-invoice: %s", e)
+        return False
+    return True
+
+
 def extract_xml_from_pdf(pdf_path: str) -> bytes | None:
     """!
-    @brief Extract embedded ZUGFeRD XML from PDF file.
+    @brief Extract embedded ZUGFeRD XML from PDF file. Attachments that are not an invoice are ignored.
     @param pdf_path : path to the PDF file.
-    @return XML content as bytes, or None if no XML found.
+    @return XML content as bytes, or None if no invoice XML found.
     """
-    file_content = None
-    with fitz.open(pdf_path) as doc:
+    if get_pdf_error(pdf_path):
+        return None
+    with pymupdf.open(pdf_path) as doc:
         # check attachments
         for i in range(doc.embfile_count()):
-            attachment = doc.embfile_info(i)
-            file_name = attachment['name']
-            if file_name.endswith(XML_TYPE):
-                file_content = doc.embfile_get(attachment['name'])
-                break
+            if doc.embfile_info(i)["name"].lower().endswith(XML_TYPE):
+                file_content: bytes | None = doc.embfile_get(i)
+                if is_invoice_xml(file_content):
+                    return file_content
 
         # in some cases: check for embedded x-invoice
-        if file_content is None:
-            for i in range(doc.xref_length()):
-                try:
-                    obj = doc.xref_object(i, compressed=True)
-                    if "/Type/EmbeddedFile" in obj:
-                        # filename = doc.xref_get_key(i, "UF")[1] or f"embedded_{i}.xml"  # get filename
-                        file_content = doc.xref_stream(i)  # extract stream
-                        break
-                except Exception:
-                    file_content = None
-    return file_content
+        for i in range(1, doc.xref_length()):
+            try:
+                is_embedded_file = "/Type/EmbeddedFile" in doc.xref_object(i, compressed=True)
+                file_content = doc.xref_stream(i) if is_embedded_file else None  # extract stream
+            except Exception:
+                file_content = None
+            if is_invoice_xml(file_content):
+                return file_content
+    return None
 
 
-def extract_xml_from_xinvoice(xml_path: str) -> bytes:
+def read_xml_file(xml_path: str) -> bytes:
     """!
     @brief Read XML content from XRechnung file.
     @param xml_path : path to the XRechnung XML file.
     @return XML content as bytes.
     """
-    with open(xml_path, "rb") as file:
+    with open(xml_path, mode="rb") as file:
         return file.read()
 
 
-def check_zugferd(pdf_path: str) -> bool:
+def is_zugferd(pdf_path: str) -> bool:
     """!
     @brief Check if PDF contains a valid ZUGFeRD invoice.
     @param pdf_path : path to the PDF file.
     @return True if document contains valid ZUGFeRD XML.
     """
-    xml_content = extract_xml_from_pdf(pdf_path)
-    if xml_content is None:
-        return False
-    try:
-        Document.parse(xml_content)
-    except TypeError:
-        return False
-    return True
+    return extract_xml_from_pdf(pdf_path) is not None
 
 
-def check_xinvoice(xml_path: str) -> bool:
+def is_xinvoice(xml_path: str) -> bool:
     """!
     @brief Check if file contains a valid XRechnung invoice.
     @param xml_path : path to the XML file.
     @return True if file contains valid XRechnung XML.
     """
-    xml_content = extract_xml_from_xinvoice(xml_path)
-    if xml_content is None:
-        return False
-    try:
-        Document.parse(xml_content)
-    except TypeError:
-        return False
-    return True
+    return is_invoice_xml(read_xml_file(xml_path))
 
 
-def import_invoice(xml_content: bytes | None, is_income: bool, income_group: str = "", expenditure_group: str = "") -> dict[EReceiptFields, Any]:
+def is_credit_note(type_code: str, gross: float) -> bool:
+    """!
+    @brief Check if an e-invoice is a credit note or a cancellation, so that the money flows in the opposite direction.
+    @param type_code : type of the invoice (BT-3).
+    @param gross : gross amount.
+    @return True if the invoice is a credit note.
+    """
+    return (type_code in CREDIT_NOTE_TYPES) or (gross < 0)
+
+
+def is_own_company(party: dict[str, Any], company: dict[Any, Any]) -> bool:
+    """!
+    @brief Check if a seller or buyer of an e-invoice is the own company.
+    @param party : seller or buyer data of the e-invoice.
+    @param company : own company data.
+    @return True if the VAT ID or the name matches.
+    """
+    vat_id = normalize_vat_id(party["vatId"])
+    own_names = [normalize_text(company[field]) for field in (ECompanyFields.NAME, ECompanyFields.TRADE_NAME)]
+    is_same_vat_id = bool(vat_id) and (vat_id == normalize_vat_id(company[ECompanyFields.VAT_ID]))
+    return is_same_vat_id or (bool(party["name"]) and (normalize_text(party["name"]) in own_names))
+
+
+def is_own_invoice(data: dict[str, Any], company: dict[Any, Any]) -> bool | None:
+    """!
+    @brief Check if an e-invoice has been issued by the own company.
+    @param data : data of the e-invoice.
+    @param company : own company data.
+    @return True if the own company is the seller, False if it is the buyer, None if it is neither of them.
+    """
+    is_own = None
+    if is_own_company(data["seller"], company):
+        is_own = True
+    elif is_own_company(data["buyer"], company):
+        is_own = False
+    return is_own
+
+
+def get_currency_warning(currency: str) -> str:
+    """!
+    @brief Get the warning for an invoice with a foreign currency.
+    @param currency : currency code of the invoice, e.g. "USD".
+    @return warning, empty for Euro or an unknown currency.
+    """
+    is_foreign = (currency in CURRENCY) and (currency != CURRENCY_EURO)
+    return f"Die Rechnung ist in {currency} ausgestellt. Bitte die Beträge in Euro eintragen." if is_foreign else ""
+
+
+def get_prepaid_warning(data: dict[str, Any]) -> str:
+    """!
+    @brief Get the warning for a final invoice that already deducts partial payments. They would count twice if they have been recorded as own receipts.
+    @param data : data of the e-invoice.
+    @return warning, empty if nothing or everything has been paid.
+    """
+    paid_amount = data["totals"]["paidAmount"] or 0
+    due_amount = data["totals"]["dueAmount"] or 0
+    warning = ""
+    if (paid_amount > 0) and (due_amount > 0):
+        currency = "€" if (data["currencyCode"] == CURRENCY_EURO) else data["currencyCode"]
+        warning = f"Auf der Rechnung sind {convert_to_de_amount(paid_amount)} {currency} schon als bezahlt abgezogen, offen sind {convert_to_de_amount(due_amount)} {currency}. " \
+                  "Wenn der Abschlag schon als eigener Beleg erfasst ist, bitte nur den Restbetrag eintragen (Brutto und Netto)."
+    return warning
+
+
+def get_import_warnings(xml_content: bytes, is_income: bool, company: dict[Any, Any]) -> tuple[str, str, str]:
+    """!
+    @brief Check for e-invoices that can not be recorded unchanged.
+    @param xml_content : ZUGFeRD/XRechnung XML content as bytes.
+    @param is_income : True for income, False for expenditure.
+    @param company : own company data.
+    @return warnings for a credit note on the wrong or an unknown side, a foreign currency and deducted partial payments, each empty if there is nothing conspicuous.
+    """
+    data = convert_invoice_to_json(xml_content)
+    credit_warning = ""
+    if is_credit_note(data["typeCode"], float(data["totals"]["grossAmount"] or 0)):
+        is_own = is_own_invoice(data, company)
+        if is_own is None:
+            credit_warning = "Das ist eine Gutschrift oder Stornorechnung. Bitte prüfen, ob sie zu den Einnahmen oder Ausgaben gehört."
+        elif is_income == is_own:  # own credit notes are expenditures, the ones of suppliers are incomes
+            credit_warning = f"Das ist eine Gutschrift oder Stornorechnung. Bitte bei den {'Ausgaben' if is_own else 'Einnahmen'} erfassen."
+    return credit_warning, get_currency_warning(data["currencyCode"]), get_prepaid_warning(data)
+
+
+def import_invoice(xml_content: bytes | None, is_income: bool, company: dict[Any, Any], income_group: str = "", expenditure_group: str = "") -> dict[EReceiptFields, Any]:
     """!
     @brief Import invoice data from XML content into receipt dictionary.
     @param xml_content : ZUGFeRD/XRechnung XML content as bytes.
     @param is_income : True for income, False for expenditure.
+    @param company : own company data.
     @param income_group : receipt group name for income.
     @param expenditure_group : receipt group name for expenditure.
     @return populated receipt dictionary, or empty dict if XML is None.
     """
-    if xml_content is not None:
-        doc = Document.parse(xml_content)
-        invoice_date = doc.header.issue_date_time._value
-        if invoice_date:
-            invoice_date = convert_to_de_date(invoice_date)
-        else:
-            invoice_date = ""
-        if is_income:
-            trade_partner = str(doc.trade.agreement.buyer.name)
-        else:
-            trade_partner = str(doc.trade.agreement.seller.name)
-        invoice_number = str(doc.header.id)
-
-        deliver_date = doc.trade.delivery.event.occurrence._value
-        if deliver_date:
-            deliver_date = convert_to_de_date(deliver_date)
-        else:
-            deliver_date = ""
-
-        description = ""
-        for child in doc.trade.items.children:
-            description = str(child.product.name)[:100]  # limit description
-            break
-
-        gross = doc.trade.settlement.monetary_summation.grand_total._amount
-        net = doc.trade.settlement.monetary_summation.tax_basis_total._amount
-
-        success = True
-    else:
-        success = False
-
     receipt: dict[EReceiptFields, Any] = {}
-    if success:
+    if xml_content is not None:
+        data = convert_invoice_to_json(xml_content)
+        invoice_date = convert_to_de_date(data["issueDate"]) if data["issueDate"] else ""
+        gross = data["totals"]["grossAmount"] or 0.0
+        net = data["totals"]["netAmount"] or 0.0
+        is_buyer_partner = is_income
+        if is_credit_note(data["typeCode"], gross):
+            is_own = is_own_invoice(data, company)
+            if is_own is not None:
+                is_buyer_partner = is_own
+            gross = abs(gross)
+            net = abs(net)
+        trade_partner = data["buyer" if is_buyer_partner else "seller"]["name"]
+        invoice_number = data["number"]
+
+        delivery_date = convert_to_de_date(data["deliveryDate"]) if data["deliveryDate"] else ""
+        description = data["items"][0]["name"][:MAX_DESCRIPTION_LENGTH] if data["items"] else ""
+
         receipt[EReceiptFields.TRADE_PARTNER] = trade_partner
         receipt[EReceiptFields.DESCRIPTION] = description
         receipt[EReceiptFields.INVOICE_DATE] = invoice_date
         receipt[EReceiptFields.INVOICE_NUMBER] = invoice_number
-        receipt[EReceiptFields.DELIVER_DATE] = deliver_date
-        receipt[EReceiptFields.AMOUNT_GROSS] = float(gross)
-        receipt[EReceiptFields.AMOUNT_NET] = float(net)
-        receipt[EReceiptFields.BAR] = False
+        receipt[EReceiptFields.DELIVERY_DATE] = delivery_date
+        receipt[EReceiptFields.GROSS_AMOUNT] = gross
+        receipt[EReceiptFields.NET_AMOUNT] = net
+        receipt[EReceiptFields.CASH] = False
         receipt[EReceiptFields.GROUP] = income_group if is_income else expenditure_group
         receipt = fill_data(RECEIPT_TEMPLATE, receipt)
     return receipt
 
 
-def import_zugferd(pdf_path: str, is_income: bool,
+def import_zugferd(pdf_path: str, is_income: bool, company: dict[Any, Any],
                    income_group: str = "", expenditure_group: str = "") -> dict[EReceiptFields, Any]:
     """!
     @brief Import receipt data from ZUGFeRD PDF file.
     @param pdf_path : path to the ZUGFeRD PDF file.
     @param is_income : True for income, False for expenditure.
+    @param company : own company data.
     @param income_group : receipt group name for income.
     @param expenditure_group : receipt group name for expenditure.
-    @return populated receipt dictionary.
+    @return populated receipt dictionary, empty if the PDF contains no invoice.
     """
     xml_content = extract_xml_from_pdf(pdf_path)
-    return import_invoice(xml_content, is_income, income_group, expenditure_group)
+    return import_invoice(xml_content, is_income, company, income_group, expenditure_group)
 
 
-def import_xinvoice(xml_path: str, is_income: bool,
+def import_xinvoice(xml_path: str, is_income: bool, company: dict[Any, Any],
                     income_group: str = "", expenditure_group: str = "") -> dict[EReceiptFields, Any]:
     """!
     @brief Import receipt data from XRechnung XML file.
     @param xml_path : path to the XRechnung XML file.
     @param is_income : True for income, False for expenditure.
+    @param company : own company data.
     @param income_group : receipt group name for income.
     @param expenditure_group : receipt group name for expenditure.
     @return populated receipt dictionary.
     """
-    xml_content = extract_xml_from_xinvoice(xml_path)
-    return import_invoice(xml_content, is_income, income_group, expenditure_group)
+    xml_content = read_xml_file(xml_path)
+    return import_invoice(xml_content, is_income, company, income_group, expenditure_group)
 
 
 def visualize_xml_invoice(dialog: Ui_InvoiceData, xml_content: bytes) -> None:
@@ -381,7 +477,7 @@ def visualize_xml_invoice(dialog: Ui_InvoiceData, xml_content: bytes) -> None:
     @param dialog : invoice data dialog to populate.
     @param xml_content : ZUGFeRD/XRechnung XML content as bytes.
     """
-    data = convert_facturx_to_json(xml_content)
+    data = convert_invoice_to_json(xml_content)
 
     # Rechnungstitel
     dialog.lbl_invoice_title.hide()
@@ -390,7 +486,8 @@ def visualize_xml_invoice(dialog: Ui_InvoiceData, xml_content: bytes) -> None:
     invoice_number = data["number"]
     set_line_edit_read_only(dialog.le_invoice_number, invoice_number)
     # Rechnungsdatum (BT-2)
-    set_date_read_only(dialog.de_invoice_date, data["issueDate"])
+    issue_date = data["issueDate"]
+    set_optional_entry(dialog.de_invoice_date, issue_date, dialog.lbl_invoice_date)
     # Code für den Rechnungstyp (BT-3)
     set_combo_box_read_only(dialog.combo_invoice_type, data["typeCode"], INVOICE_TYPE)
     # Code für die Rechnungswährung (BT-5)
@@ -399,25 +496,27 @@ def visualize_xml_invoice(dialog: Ui_InvoiceData, xml_content: bytes) -> None:
     due_date = data["dueDate"]
     if due_date:
         set_date_read_only(dialog.de_due_date, due_date)
-        due_date_datetime = datetime.strptime(due_date, DATE_FORMAT_XML)
-        invoice_date_datetime = datetime.strptime(str(data["issueDate"]), DATE_FORMAT_XML)
-        set_spin_box_read_only(dialog.sb_due_days, (due_date_datetime - invoice_date_datetime).days)
     else:
         dialog.lbl_due_date.hide()
         dialog.de_due_date.hide()
+    if due_date and issue_date:
+        due_date_datetime = datetime.strptime(due_date, DATE_FORMAT_XML)
+        invoice_date_datetime = datetime.strptime(issue_date, DATE_FORMAT_XML)
+        set_spin_box_read_only(dialog.sb_due_days, (due_date_datetime - invoice_date_datetime).days)
+    else:
         dialog.sb_due_days.hide()
         dialog.lbl_due_days.hide()
     # Tatsächliches Lieferdatum (BT-72)
-    set_optional_entry(dialog.de_deliver_date, data["deliveryDate"], dialog.lbl_deliver_date)
+    set_optional_entry(dialog.de_delivery_date, data["deliveryDate"], dialog.lbl_delivery_date)
     # Anfangsdatum des Rechnungszeitraums (BT-73)
-    accounting_period_start = data["billingPeriodStartDate"]
-    set_optional_entry(dialog.de_accounting_date_from, accounting_period_start)
+    billing_period_start = data["billingPeriodStartDate"]
+    set_optional_entry(dialog.de_billing_period_start, billing_period_start)
     # Enddatum des Rechnungszeitraums (BT-74)
-    accounting_period_end = data["billingPeriodEndDate"]
-    set_optional_entry(dialog.de_accounting_date_to, accounting_period_end, dialog.lbl_accounting_to)
-    if not accounting_period_start and not accounting_period_end:  # hide if both dates not available
-        dialog.lbl_accounting_period.hide()
-    dialog.cb_accounting_date.hide()
+    billing_period_end = data["billingPeriodEndDate"]
+    set_optional_entry(dialog.de_billing_period_end, billing_period_end, dialog.lbl_billing_period_to)
+    if not billing_period_start and not billing_period_end:  # hide if both dates not available
+        dialog.lbl_billing_period.hide()
+    dialog.cb_billing_period.hide()
     # Käuferreferenz (BT-10)
     set_optional_entry(dialog.le_buyer_reference, data["buyerReference"], dialog.lbl_buyer_reference)
     # Projektnummer (BT-11)
@@ -427,14 +526,14 @@ def visualize_xml_invoice(dialog: Ui_InvoiceData, xml_content: bytes) -> None:
     # Bestellnummer (BT-13)
     set_optional_entry(dialog.le_order_number, data["purchaseOrderReference"], dialog.lbl_order_number)
     # Auftragsnummer (BT-14)
-    set_optional_entry(dialog.le_assignment_number, data["salesOrderReference"], dialog.lbl_assignment_number)
+    set_optional_entry(dialog.le_sales_order_number, data["salesOrderReference"], dialog.lbl_sales_order_number)
     # Wareneingangsmeldung (BT-15)
     receiving_advice_reference_id = data["receivingAdviceReference"]["id"]
     receiving_advice_reference_date = data["receivingAdviceReference"]["issueDate"]
     if not receiving_advice_reference_id and not receiving_advice_reference_date:
         dialog.lbl_receiving_advice_referenced_document.hide()
-    set_optional_entry(dialog.le_receiving_referenced_document, receiving_advice_reference_id)
-    set_optional_entry(dialog.de_receiving_advice_referenced_document, receiving_advice_reference_date, dialog.lbl_receiving_document_date)
+    set_optional_entry(dialog.le_receiving_advice_referenced_document, receiving_advice_reference_id)
+    set_optional_entry(dialog.de_receiving_advice_referenced_document, receiving_advice_reference_date, dialog.lbl_receiving_advice_referenced_document_date)
     # Versandanzeige (BT-16)
     despatch_advice_reference_id = data["despatchAdviceReference"]["id"]
     despatch_advice_reference_date = data["despatchAdviceReference"]["issueDate"]
@@ -446,10 +545,10 @@ def visualize_xml_invoice(dialog: Ui_InvoiceData, xml_content: bytes) -> None:
     tender_references = data["tenderReferences"]
     if tender_references:
         tender_references_id = tender_references[0]["id"]
-        set_optional_entry(dialog.le_additional_referenced_document, tender_references_id, dialog.lbl_additional_referenced_document)
+        set_optional_entry(dialog.le_tender_reference, tender_references_id, dialog.lbl_tender_reference)
     else:
-        dialog.lbl_additional_referenced_document.hide()
-        dialog.le_additional_referenced_document.hide()
+        dialog.lbl_tender_reference.hide()
+        dialog.le_tender_reference.hide()
     # Objektreferenz (BT-18)
     object_references = data["objectReferences"]
     if object_references:
@@ -470,10 +569,10 @@ def visualize_xml_invoice(dialog: Ui_InvoiceData, xml_content: bytes) -> None:
     invoice_references = data["invoiceReferences"]
     if invoice_references:
         invoice_references_id = invoice_references[0]["id"]
-        invoice_references_date = invoice_references[0]["issueDate"]
-        if invoice_references_id or invoice_references_date:
+        invoice_reference_date = invoice_references[0]["issueDate"]
+        if invoice_references_id or invoice_reference_date:
             set_line_edit_read_only(dialog.le_invoice_reference, invoice_references_id)
-            set_date_read_only(dialog.de_invoice_reference, invoice_references_date)
+            set_optional_entry(dialog.de_invoice_reference, invoice_reference_date, dialog.lbl_invoice_reference_date)
         else:
             dialog.lbl_invoice_reference.hide()
             dialog.le_invoice_reference.hide()
@@ -487,10 +586,8 @@ def visualize_xml_invoice(dialog: Ui_InvoiceData, xml_content: bytes) -> None:
     # Bemerkung (BT-22)
     set_optional_entry(dialog.pte_note, data["note"], dialog.lbl_note)
     if data["note"]:
-        MAX_WIDGET_HEIGHT = 250
-        MIN_WIDGET_HEIGHT = 100
         lines = len(data["note"].splitlines())
-        widget_height = max(MIN_WIDGET_HEIGHT, min(MAX_WIDGET_HEIGHT, lines * 50))
+        widget_height = max(MIN_NOTE_HEIGHT, min(MAX_NOTE_HEIGHT, lines * NOTE_LINE_HEIGHT))
         dialog.pte_note.setFixedHeight(widget_height)
     # Einleitungstext
     dialog.lbl_introduction_text.hide()
@@ -501,22 +598,22 @@ def visualize_xml_invoice(dialog: Ui_InvoiceData, xml_content: bytes) -> None:
     seller_name = data_seller["name"]
     set_line_edit_read_only(dialog.le_seller_company, seller_name)
     # Handelsname (BT-28)
-    set_optional_entry(dialog.le_seller_name, data_seller["tradeName"], dialog.lbl_seller_name)
+    set_optional_entry(dialog.le_seller_trade_name, data_seller["tradeName"], dialog.lbl_seller_trade_name)
     # Verkäuferkennung (BT-29)
-    set_optional_entry(dialog.le_seller_recognition, data_seller["id"], dialog.lbl_seller_recognition)
+    set_optional_entry(dialog.le_seller_identifier, data_seller["id"], dialog.lbl_seller_identifier)
     # Registernummer (BT-30)
     set_optional_entry(dialog.le_seller_register_number, data_seller["tradeId"], dialog.lbl_seller_register_number)
     # Umsatzsteuer-Identifikationsnummer des Verkäufers (BT-31)
-    set_optional_entry(dialog.le_seller_vat, data_seller["vatId"], dialog.lbl_seller_vat)
+    set_optional_entry(dialog.le_seller_vat_id, data_seller["vatId"], dialog.lbl_seller_vat_id)
     # Steuernummer des Verkäufers (BT-32)
     set_optional_entry(dialog.le_seller_tax_number, data_seller["taxId"], dialog.lbl_seller_tax_number)
     # WEEE-Nummer
     dialog.lbl_seller_weee_number.hide()
     dialog.le_seller_weee_number.hide()
     # Rechtliche Informationen (BT-33)
-    set_optional_entry(dialog.pte_seller_law_info, data_seller["legalInfo"], dialog.lbl_seller_law_info)
-    # seller electric address (BT-34)
-    set_optional_entry(dialog.le_seller_electric_address, data_seller["electronicAddress"], dialog.lbl_seller_electric_address)
+    set_optional_entry(dialog.pte_seller_legal_info, data_seller["legalInfo"], dialog.lbl_seller_legal_info)
+    # seller electronic address (BT-34)
+    set_optional_entry(dialog.le_seller_electronic_address, data_seller["electronicAddress"], dialog.lbl_seller_electronic_address)
     # Webseite
     dialog.lbl_seller_website.hide()
     dialog.le_seller_website.hide()
@@ -556,15 +653,15 @@ def visualize_xml_invoice(dialog: Ui_InvoiceData, xml_content: bytes) -> None:
     # Name des Käufers (BT-44)
     set_line_edit_read_only(dialog.le_buyer_company, data_buyer["name"])
     # Handelsname (BT-45)
-    set_optional_entry(dialog.le_buyer_name, data_buyer["tradeName"], dialog.lbl_buyer_name)
+    set_optional_entry(dialog.le_buyer_trade_name, data_buyer["tradeName"], dialog.lbl_buyer_trade_name)
     # Käuferkennung (BT-46)
-    set_optional_entry(dialog.le_buyer_recognition, data_buyer["id"], dialog.lbl_buyer_recognition)
+    set_optional_entry(dialog.le_buyer_identifier, data_buyer["id"], dialog.lbl_buyer_identifier)
     # Registernummer (BT-47)
     set_optional_entry(dialog.le_buyer_register_number, data_buyer["tradeId"], dialog.lbl_buyer_register_number)
     # Umsatzsteuer-Identifikationsnummer des Käufers (BT-48)
-    set_optional_entry(dialog.le_buyer_vat, data_buyer["vatId"], dialog.lbl_buyer_vat)
+    set_optional_entry(dialog.le_buyer_vat_id, data_buyer["vatId"], dialog.lbl_buyer_vat_id)
     # Elektronische Adresse (BT-49)
-    set_optional_entry(dialog.le_buyer_electric_address, data_buyer["electronicAddress"], dialog.lbl_buyer_electric_address)
+    set_optional_entry(dialog.le_buyer_electronic_address, data_buyer["electronicAddress"], dialog.lbl_buyer_electronic_address)
     # Zeile 1 der Käuferanschrift (BT-50)
     set_optional_entry(dialog.le_buyer_street_1, data_buyer["address"]["line1"], dialog.lbl_buyer_street_1)
     # Zeile 2 der Käuferanschrift (BT-51)
@@ -628,38 +725,38 @@ def visualize_xml_invoice(dialog: Ui_InvoiceData, xml_content: bytes) -> None:
     data_delivery = data["delivery"]
     # Name des Waren- oder Dienstleistungsempfängers (BT-70)
     delivery_recipient_name = data_delivery["recipientName"]
-    set_optional_entry(dialog.le_deliver_name, delivery_recipient_name, dialog.lbl_deliver_name)
+    set_optional_entry(dialog.le_delivery_name, delivery_recipient_name, dialog.lbl_delivery_name)
     # Kennung des Lieferorts (BT-71)
     delivery_location_id = data_delivery["locationId"]
-    set_optional_entry(dialog.le_deliver_place_ident, delivery_location_id, dialog.lbl_deliver_place_ident)
+    set_optional_entry(dialog.le_delivery_place_identifier, delivery_location_id, dialog.lbl_delivery_place_identifier)
     # Zeile 1 der Lieferanschrift (BT-75)
     delivery_street_1 = data_delivery["address"]["line1"]
-    set_optional_entry(dialog.le_deliver_street_1, delivery_street_1, dialog.lbl_deliver_street_1)
+    set_optional_entry(dialog.le_delivery_street_1, delivery_street_1, dialog.lbl_delivery_street_1)
     # Zeile 2 der Lieferanschrift (BT-76)
     delivery_street_2 = data_delivery["address"]["line2"]
-    set_optional_entry(dialog.le_deliver_street_2, delivery_street_2, dialog.lbl_deliver_street_2)
+    set_optional_entry(dialog.le_delivery_street_2, delivery_street_2, dialog.lbl_delivery_street_2)
     # Zeile 3 der Lieferanschrift (BT-165)
     delivery_street_3 = data_delivery["address"]["line3"]
-    set_optional_entry(dialog.le_deliver_addition, delivery_street_3, dialog.lbl_deliver_addition)
+    set_optional_entry(dialog.le_delivery_addition, delivery_street_3, dialog.lbl_delivery_addition)
     # Postleitzahl der Lieferanschrift (BT-78)
     delivery_plz = data_delivery["address"]["postCode"]
-    set_optional_entry(dialog.le_deliver_plz, delivery_plz, dialog.lbl_deliver_plz)
+    set_optional_entry(dialog.le_delivery_plz, delivery_plz, dialog.lbl_delivery_plz)
     # Stadt der Lieferanschrift (BT-77)
     delivery_city = data_delivery["address"]["city"]
-    set_optional_entry(dialog.le_deliver_city, delivery_city, dialog.lbl_deliver_city)
+    set_optional_entry(dialog.le_delivery_city, delivery_city, dialog.lbl_delivery_city)
     # Ländercode der Lieferanschrift (BT-80)
     delivery_country = data_delivery["address"]["countryCode"]
     if delivery_country:
-        set_combo_box_read_only(dialog.combo_deliver_country, delivery_country, COUNTRY_CODE)
+        set_combo_box_read_only(dialog.combo_delivery_country, delivery_country, COUNTRY_CODE)
     else:
-        dialog.lbl_deliver_country.hide()
-        dialog.combo_deliver_country.hide()
-    # Stadt der Lieferanschrift (BT-79)
+        dialog.lbl_delivery_country.hide()
+        dialog.combo_delivery_country.hide()
+    # Region der Lieferanschrift (BT-79)
     delivery_region = data_delivery["address"]["region"]
-    set_optional_entry(dialog.le_deliver_region, delivery_region, dialog.lbl_deliver_region)
+    set_optional_entry(dialog.le_delivery_region, delivery_region, dialog.lbl_delivery_region)
     if all(not x for x in [delivery_street_1, delivery_street_2, delivery_street_3,
                            delivery_plz, delivery_city, delivery_country, delivery_region]):
-        dialog.lbl_deliver_address.hide()
+        dialog.lbl_delivery_address.hide()
         has_delivery_address = False
     else:
         has_delivery_address = True
@@ -709,6 +806,7 @@ def visualize_xml_invoice(dialog: Ui_InvoiceData, xml_content: bytes) -> None:
         # Einheit (BT-130) UNIT
         set_combo_box_read_only(item_dialog.combo_item_quantity_unit, data_item["quantityUnit"], UNIT)
         # Einzelpreis (Netto) (BT-146)
+        item_dialog.dsb_item_net_unit_price.setDecimals(get_price_decimals(data_item["netUnitPrice"]))
         set_spin_box_read_only(item_dialog.dsb_item_net_unit_price, data_item["netUnitPrice"])
         # Einzelpreis (Brutto)
         item_dialog.lbl_item_gross_unit_price.hide()
@@ -723,9 +821,9 @@ def visualize_xml_invoice(dialog: Ui_InvoiceData, xml_content: bytes) -> None:
         # Gesamtpreis (Netto) (BT-131)
         set_spin_box_read_only(item_dialog.dsb_item_net_amount, data_item["netAmount"])
         # Gesamtpreis (Brutto)
-        item_dialog.lbl_item_gross_price.hide()
-        item_dialog.dsb_item_gross_price.hide()
-        item_dialog.lbl_item_gross_price_symbol.hide()
+        item_dialog.lbl_item_gross_amount.hide()
+        item_dialog.dsb_item_gross_amount.hide()
+        item_dialog.lbl_item_gross_amount_symbol.hide()
         # Item Zuschläge/Nachlässe
         data_item_allowances = data_item.get("allowances", [])
         data_item_charges = data_item.get("charges", [])
@@ -747,7 +845,7 @@ def visualize_xml_invoice(dialog: Ui_InvoiceData, xml_content: bytes) -> None:
                 set_combo_box_read_only(item_discount_dialog.combo_reason_code, data_item_allowance["reasonCode"], ALLOWANCE_REASON_CODE)  # Code des Grundes (BT-140)
             # Zuschläge
             for data_item_charge in data_item_charges:
-                item_surcharge_dialog = Ui_InvoiceItemSurchargeData()
+                item_surcharge_dialog = Ui_InvoiceItemSurchargesData()
                 surcharge_widget = QWidget()
                 item_surcharge_dialog.setupUi(surcharge_widget)
                 layout_charge.addWidget(surcharge_widget)  # insert widget in layout
@@ -786,7 +884,7 @@ def visualize_xml_invoice(dialog: Ui_InvoiceData, xml_content: bytes) -> None:
             discount_dialog.lbl_gross_amount.hide()
             discount_dialog.dsb_gross_amount.hide()
             discount_dialog.lbl_gross_amount_symbol.hide()
-            # Steuerbetrag (Netto)
+            # Steuerbetrag
             discount_dialog.lbl_vat_amount.hide()
             discount_dialog.dsb_vat_amount.hide()
             discount_dialog.lbl_vat_amount_symbol.hide()
@@ -825,7 +923,7 @@ def visualize_xml_invoice(dialog: Ui_InvoiceData, xml_content: bytes) -> None:
             surcharge_dialog.lbl_gross_amount.hide()
             surcharge_dialog.dsb_gross_amount.hide()
             surcharge_dialog.lbl_gross_amount_symbol.hide()
-            # Steuerbetrag (Netto)
+            # Steuerbetrag
             surcharge_dialog.lbl_vat_amount.hide()
             surcharge_dialog.dsb_vat_amount.hide()
             surcharge_dialog.lbl_vat_amount_symbol.hide()
@@ -842,8 +940,8 @@ def visualize_xml_invoice(dialog: Ui_InvoiceData, xml_content: bytes) -> None:
         existing_layout = QVBoxLayout(dialog.groupBox_9_tax)
         dialog.groupBox_9_tax.setLayout(existing_layout)
     layout = existing_layout
-    for _tax_name, tax_data in data["taxes"].items():
-        # create item widget
+    for tax_data in data["taxes"].values():
+        # create tax widget
         tax_dialog = Ui_InvoiceTaxData()
         widget = QWidget()  # new container widget
         tax_dialog.setupUi(widget)
@@ -874,13 +972,13 @@ def visualize_xml_invoice(dialog: Ui_InvoiceData, xml_content: bytes) -> None:
 
     data_totals = data["totals"]
     # Summe der Nettobeträge aller Rechnungspositionen (BT-106)
-    set_spin_box_read_only(dialog.dsb_sum_positions, data_totals["itemsNetAmount"])
+    set_spin_box_read_only(dialog.dsb_sum_positions, data_totals["itemsNetAmount"] or 0.0)  # not available in profile MINIMUM
     # Summe der Zuschläge auf Dokumentenebene (BT-108)
     set_optional_entry(dialog.dsb_sum_surcharges, data_totals["chargesNetAmount"], [dialog.lbl_sum_surcharges, dialog.lbl_sum_surcharges_symbol])
     # Summe der Abschläge auf Dokumentenebene (BT-107)
     set_optional_entry(dialog.dsb_sum_discounts, data_totals["allowancesNetAmount"], [dialog.lbl_sum_discounts, dialog.lbl_sum_discounts_symbol])
     # Rechnungsgesamtbetrag ohne Umsatzsteuer (BT-109)
-    set_spin_box_read_only(dialog.dsb_sum_net, data_totals["netAmount"])
+    set_spin_box_read_only(dialog.dsb_sum_net, data_totals["netAmount"] or 0.0)
     # Summe Umsatzsteuer (BT-110)
     set_optional_entry(dialog.dsb_sum_vat, data_totals["vatAmount"], [dialog.lbl_sum_vat, dialog.lbl_sum_vat_symbol])
     # Rechnungsgesamtbetrag einschließlich Umsatzsteuer (BT-112)
@@ -888,6 +986,6 @@ def visualize_xml_invoice(dialog: Ui_InvoiceData, xml_content: bytes) -> None:
     # Vorauszahlungsbetrag (BT-113)
     set_optional_entry(dialog.dsb_paid_amount, data_totals["paidAmount"], [dialog.lbl_paid_amount, dialog.lbl_paid_amount_symbol])
     # Rundungsbetrag (BT-114)
-    set_optional_entry(dialog.dsb_rounded_amount, data_totals["roundingAmount"], [dialog.lbl_rounded_amount, dialog.lbl_rounded_amount_symbol])
+    set_optional_entry(dialog.dsb_rounding_amount, data_totals["roundingAmount"], [dialog.lbl_rounding_amount, dialog.lbl_rounding_amount_symbol])
     # Fälliger Zahlungsbetrag (BT-115)
     set_optional_entry(dialog.dsb_amount_due, data_totals["dueAmount"], [dialog.lbl_amount_due, dialog.lbl_amount_due_symbol])

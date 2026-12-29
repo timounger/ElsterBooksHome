@@ -7,13 +7,14 @@ Zum Erfassen eines Belegs stehen zwei Möglichkeiten zur Verfügung:
 - Über den Button **„Einnahme bzw. Ausgabe erfassen“** öffnet sich ein Dateidialog, in dem das entsprechende Dokument ausgewählt werden kann.  
 - Alternativ können Dateien per **Drag & Drop** direkt in das entsprechende Label auf dem Tab gezogen werden.
 
-## Kategorien
+## Bereiche
 
 - **Einnahmen:** Erfassen von Zahlungseingängen  
 - **Ausgaben:** Erfassen von Zahlungsausgängen  
 - **Dokumente:** Ablage weiterer Unterlagen, die keine Zahlungen enthalten (z. B. Verträge, Schriftverkehr)
 
-> Hinweis: Buchungen können nur zusammen mit einem Beleg im **PDF- oder XML-Format** erfasst werden.
+!!! info "Hinweis"
+    Buchungen können nur zusammen mit einem Beleg im **PDF- oder XML-Format** erfasst werden.
 
 ## Metadaten-Erfassung
 
@@ -21,11 +22,12 @@ Je nach Dokumenttyp können unterschiedliche **Metadaten** hinterlegt werden.
 
 Die Metadaten lassen sich teilweise automatisch auslesen:
 
-- **Umsatzsteuererklärungen / Umsatzsteuervoranmeldungen:** PDFs von Elster werden automatisch analysiert.  
-- **X-Rechnungen / ZUGFeRD-Rechnungen:** Metadaten werden direkt aus den XML-Daten übernommen.  
+- **Umsatzsteuererklärungen / Umsatzsteuer-Voranmeldungen:** PDFs von Elster werden automatisch analysiert.  
+- **XRechnungen / ZUGFeRD-Rechnungen:** Metadaten werden direkt aus den XML-Daten übernommen.  
 - **Sonstige Dokumente:** Metadaten können per KI-gestützter Texterkennung ausgelesen werden. Die gewünschte **KI-Engine** lässt sich in den Einstellungen auswählen und konfigurieren. Siehe [➡️ KI Konfigurieren](../05-Settings/AISettings.md)
 
-> Tipp: Prüfen Sie bei automatischer Erfassung die Metadaten vor dem Speichern, um Korrektheit sicherzustellen.
+!!! tip "Tipp"
+    Prüfen Sie bei automatischer Erfassung die Metadaten vor dem Speichern, um Korrektheit sicherzustellen.
 
 ## Dokumentenablage
 

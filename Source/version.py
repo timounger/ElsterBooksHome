@@ -44,7 +44,7 @@ BUILD_NUITKA = False  # True: Nuitka; False: PyInstaller
 BUILD_NAME: str | None = None  # Name of current build depending on feature flags
 
 
-def running_as_exe() -> bool:
+def is_running_as_exe() -> bool:
     """!
     @brief Check if we are currently running as an executable or directly in Python.
     @return [True|False] running as an EXE
@@ -60,8 +60,8 @@ def running_as_exe() -> bool:
 # Git version
 GIT_SHORT_SHA: str | None = None  # Git commit SHA (available only in EXE build)
 
-if running_as_exe():
+if is_running_as_exe():
     try:
-        from Source.Util.git_version import GIT_SHORT_SHA  # type: ignore  # pylint: disable=unused-import
+        from Source.Util.git_version import GIT_SHORT_SHA  # type: ignore[assignment,no-redef,import-not-found,unused-ignore]  # pylint: disable=unused-import
     except ImportError:
         GIT_SHORT_SHA = None

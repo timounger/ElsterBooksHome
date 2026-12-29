@@ -18,7 +18,7 @@ ARTICLE_TYPE = "article"
 
 log = logging.getLogger(__name__)
 
-JSON_VERSION_ARTICLE = "01.00.00"
+JSON_VERSION_ARTICLE = "01.01.00"
 
 
 class EArticleFields(str, enum.Enum):
@@ -30,8 +30,9 @@ class EArticleFields(str, enum.Enum):
     ID = "id"
     NAME = "name"  # Artikelname (BT-153)
     DESCRIPTION = "description"  # Artikelbeschreibung (BT-154)
-    ARTICLE_ID = "articleId"  # Artikel-Nr. (BT-155)
-    NET_UNIT_PRICE = "netUnitPrice"  # Netto-Einzelpreis (BT-146)
+    ARTICLE_NUMBER = "articleId"  # Artikel-Nr. (BT-155)
+    NET_UNIT_PRICE = "netUnitPrice"  # Einzelpreis (Netto) (BT-146)
+    GROSS_UNIT_PRICE = "grossUnitPrice"  # Einzelpreis (Brutto), 0 wenn der Nettopreis eingegeben wurde
     QUANTITY_UNIT = "quantityUnit"  # Einheit (BT-130)
     VAT_RATE = "vatRate"  # Steuersatz (BT-152)
     VAT_CODE = "vatCode"  # Steuerkategorie (BT-151)
@@ -45,8 +46,9 @@ ARTICLE_TEMPLATE: dict[EArticleFields, Any] = {
     EArticleFields.ID: "",
     EArticleFields.NAME: "",
     EArticleFields.DESCRIPTION: "",
-    EArticleFields.ARTICLE_ID: "",
+    EArticleFields.ARTICLE_NUMBER: "",
     EArticleFields.NET_UNIT_PRICE: 0.0,
+    EArticleFields.GROSS_UNIT_PRICE: 0.0,
     EArticleFields.QUANTITY_UNIT: "H87",
     EArticleFields.VAT_RATE: 0.0,
     EArticleFields.VAT_CODE: "S",
@@ -64,12 +66,12 @@ def read_articles(path: str) -> list[dict[EArticleFields, Any]]:
     return read_json_files(os.path.join(path, ARTICLE_FOLDER), ARTICLE_TEMPLATE)
 
 
-def add_article(path: str, add: bool, article: dict[EArticleFields, Any],
+def add_article(path: str, is_git_add_enabled: bool, article: dict[EArticleFields, Any],
                 article_id: str | None = None, rename: bool = False) -> None:
     """!
     @brief Add or update article template data.
     @param path : data directory path.
-    @param add : whether to git-add the exported file.
+    @param is_git_add_enabled : whether to git-add a new file.
     @param article : article data to export.
     @param article_id : unique article identifier.
     @param rename : whether to rename the file based on article data.
@@ -80,13 +82,14 @@ def add_article(path: str, add: bool, article: dict[EArticleFields, Any],
     instance = fill_data(ARTICLE_TEMPLATE, article)
     title = get_file_name(instance[EArticleFields.NAME], uid)
     id_field = EArticleFields.ID if (article_id is not None) else None
-    add_json(add, instance, title, uid, os.path.join(path, ARTICLE_FOLDER), id_field=id_field, rename=rename)
+    add_json(is_git_add_enabled, instance, title, uid, os.path.join(path, ARTICLE_FOLDER), id_field=id_field, rename=rename)
 
 
-def remove_article(path: str, article_id: str) -> None:
+def delete_article(path: str, article_id: str) -> bool:
     """!
-    @brief Remove article template data.
+    @brief Delete article template data.
     @param path : data directory path.
     @param article_id : unique article identifier to delete.
+    @return True if the file was deleted or does not exist, False if it is still in use.
     """
-    delete_data(os.path.join(path, ARTICLE_FOLDER), article_id, id_field=EArticleFields.ID)
+    return delete_data(os.path.join(path, ARTICLE_FOLDER), article_id, id_field=EArticleFields.ID)
